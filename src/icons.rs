@@ -14,6 +14,10 @@ pub enum Icon {
     Broadcast,
     Window,
     Settings,
+    Close,
+    Plus,
+    Lock,
+    Minimize,
     Folder,
     Sun,
     Moon,
@@ -71,6 +75,21 @@ pub fn paint(p: &Painter, rect: Rect, icon: Icon, color: Color32) {
             arc(p, c, 4.5 * u, std::f32::consts::PI - 0.8, std::f32::consts::PI + 0.8, s);
             arc(p, c, 7.5 * u, -0.7, 0.7, s);
             arc(p, c, 7.5 * u, std::f32::consts::PI - 0.7, std::f32::consts::PI + 0.7, s);
+        }
+        Icon::Lock => {
+            p.rect_stroke(r(5.0, 9.0, 15.0, 17.0), 2.0 * u, s, egui::StrokeKind::Middle);
+            arc(p, at(10.0, 8.5), 3.1 * u, std::f32::consts::PI, std::f32::consts::TAU, s);
+        }
+        Icon::Minimize => {
+            p.line_segment([at(5.0, 10.0), at(15.0, 10.0)], s);
+        }
+        Icon::Close => {
+            p.line_segment([at(5.0, 5.0), at(15.0, 15.0)], s);
+            p.line_segment([at(15.0, 5.0), at(5.0, 15.0)], s);
+        }
+        Icon::Plus => {
+            p.line_segment([at(5.0, 10.0), at(15.0, 10.0)], s);
+            p.line_segment([at(10.0, 5.0), at(10.0, 15.0)], s);
         }
         Icon::Settings => {
             p.circle_stroke(c, 2.2 * u, s);

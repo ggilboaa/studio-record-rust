@@ -110,7 +110,7 @@ pub fn button(ui: &mut Ui, t: &Tokens, variant: Variant, icon: Option<Icon>, lab
             p.galley_with_override_text_color(pos2(x - hg.size().x, r.center().y - hg.size().y / 2.0), hg, hc);
         }
     }
-    resp.on_hover_cursor(if enabled { egui::CursorIcon::PointingHand } else { egui::CursorIcon::NotAllowed })
+    resp.accessible_name(label).on_hover_cursor(if enabled { egui::CursorIcon::PointingHand } else { egui::CursorIcon::NotAllowed })
 }
 
 /// Square icon-only button.
@@ -129,7 +129,7 @@ pub fn icon_button(ui: &mut Ui, t: &Tokens, icon: Icon, tooltip: &str, active: b
     };
     let icon = if crate::i18n::rtl() { mirror_icon(icon) } else { icon };
     icons::paint(p, Rect::from_center_size(rect.center(), vec2(18.0, 18.0)), icon, c);
-    resp.on_hover_tr(tooltip).on_hover_cursor(egui::CursorIcon::PointingHand)
+    resp.accessible_name(i18n::tr(tooltip)).on_hover_tr(tooltip).on_hover_cursor(egui::CursorIcon::PointingHand)
 }
 
 /// iOS-style switch. Returns true when toggled.
@@ -263,6 +263,27 @@ pub fn tile(ui: &mut Ui, t: &Tokens, size: egui::Vec2, icon: Option<Icon>, numbe
     let cap_c = if on { t.accent } else { t.text_secondary };
     paint_text(p, pos2(r.center().x, r.bottom() - 11.0), Align2::CENTER_CENTER, &i18n::tr(caption), font_medium(10.5), cap_c);
     resp.on_hover_cursor(egui::CursorIcon::PointingHand)
+}
+
+pub fn scene_tab(ui: &mut Ui, t: &Tokens, size: egui::Vec2, number: usize, name: &str, active: bool) -> Response {
+    let (rect, response) = ui.allocate_exact_size(size, Sense::click());
+    let paint = ui.painter().with_clip_rect(rect.shrink(1.0));
+    if active || response.hovered() {
+        paint.rect(rect, R_SM, if active { t.bg_elevated } else { t.hover_tint },
+            Stroke::new(1.0, if active { t.border_default } else { Color32::TRANSPARENT }), StrokeKind::Inside);
+    }
+    let title = i18n::trf("Scene {}", &[&number]);
+    let color = if active { t.accent } else { t.text_secondary };
+    paint_text(&paint, pos2(rect.center().x, rect.top() + rect.height() * 0.30),
+        Align2::CENTER_CENTER, &title, font_medium(10.0), color);
+    let mut job = text_job(name, font_semibold(12.0), color);
+    job.wrap.max_width = rect.width() - 10.0;
+    job.wrap.max_rows = 1;
+    job.wrap.break_anywhere = true;
+    let galley = paint.layout_job(job);
+    let center = pos2(rect.center().x, rect.top() + rect.height() * 0.68);
+    paint.galley(center - galley.size() / 2.0, galley, color);
+    response.accessible_name(format!("{title} · {name}")).on_hover_tr(name)
 }
 
 // ---------------------------------------------------------------------------

@@ -66,8 +66,10 @@ and the command palette use that language list.
 2. **Scenes.** Press `1`–`6` in the app, or `Ctrl+Option+1–6`
    (`Ctrl+Alt+1–6` on Windows and Linux) from any app while you present:
    or click a numbered scene in the control panel. Add and edit scenes in
-   Settings, or right-click a scene number to jump to its settings. Each
-   picture-in-picture scene can save its own camera size, position and shape.
+   Settings → Scenes, or right-click a scene number to edit it. **Add scene**
+   offers camera, window sharing and link sharing. Set the scene name,
+   source and any camera overlay in the editor, then save. The × beside a
+   scene in the settings list removes it.
 3. **Record.** Press `⌘R` (`Ctrl+R` on Windows and Linux) or *Start recording*.
    Choose the save folder and quality in Settings → Output. The default is
    `Movies/Studio Record` (or `Videos/Studio Record`) and files are named

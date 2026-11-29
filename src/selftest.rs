@@ -52,8 +52,8 @@ pub fn run(secs: u64) -> i32 {
 
     let settings = MixSettings { size: mixer::OutputSize::P720, ..Default::default() };
     let scenes = vec![
-        Scene { name: "Screen + Face".into(), layout: Layout::Pip { main: Role::Screen, pip: Role::Camera }, overlay: None },
-        Scene { name: "Face".into(), layout: Layout::Full(Role::Camera), overlay: None },
+        Scene { name: "Screen + Face".into(), layout: Layout::Pip { main: Role::Screen, pip: Role::Camera }, overlay: None, window: None, link_url: None },
+        Scene { name: "Face".into(), layout: Layout::Full(Role::Camera), overlay: None, window: None, link_url: None },
     ];
     let mixer = Mixer::start(settings, scenes, 0);
     let mut handles = Vec::new();

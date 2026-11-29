@@ -67,6 +67,10 @@ pub struct Scene {
     pub layout: Layout,
     #[serde(default)]
     pub overlay: Option<Overlay>,
+    #[serde(default)]
+    pub window: Option<WindowSource>,
+    #[serde(default)]
+    pub link_url: Option<String>,
 }
 
 #[derive(Clone, Copy, Debug, Serialize, Deserialize)]
@@ -111,17 +115,22 @@ impl Overlay {
     }
 }
 
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct WindowSource {
+    pub device: Option<String>,
+}
+
 pub const SCENE_SET: u32 = 2;
 
 pub fn default_scenes() -> Vec<Scene> {
     vec![
-        Scene { name: "Face".into(), layout: Layout::Full(Role::Camera), overlay: None },
-        Scene { name: "Screen + Face".into(), layout: Layout::Pip { main: Role::Screen, pip: Role::Camera }, overlay: None },
-        Scene { name: "Link + Face".into(), layout: Layout::Pip { main: Role::Link, pip: Role::Camera }, overlay: None },
-        Scene { name: "iPad + Face".into(), layout: Layout::Pip { main: Role::Tablet, pip: Role::Camera }, overlay: None },
-        Scene { name: "Screen".into(), layout: Layout::Full(Role::Screen), overlay: None },
-        Scene { name: "Link".into(), layout: Layout::Full(Role::Link), overlay: None },
-        Scene { name: "iPad".into(), layout: Layout::Full(Role::Tablet), overlay: None },
+        Scene { name: "Face".into(), layout: Layout::Full(Role::Camera), overlay: None, window: None, link_url: None },
+        Scene { name: "Screen + Face".into(), layout: Layout::Pip { main: Role::Screen, pip: Role::Camera }, overlay: None, window: None, link_url: None },
+        Scene { name: "Link + Face".into(), layout: Layout::Pip { main: Role::Link, pip: Role::Camera }, overlay: None, window: None, link_url: None },
+        Scene { name: "iPad + Face".into(), layout: Layout::Pip { main: Role::Tablet, pip: Role::Camera }, overlay: None, window: None, link_url: None },
+        Scene { name: "Screen".into(), layout: Layout::Full(Role::Screen), overlay: None, window: None, link_url: None },
+        Scene { name: "Link".into(), layout: Layout::Full(Role::Link), overlay: None, window: None, link_url: None },
+        Scene { name: "iPad".into(), layout: Layout::Full(Role::Tablet), overlay: None, window: None, link_url: None },
     ]
 }
 
