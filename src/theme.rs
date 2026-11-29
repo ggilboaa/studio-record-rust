@@ -103,7 +103,7 @@ impl Tokens {
             text_primary: hsl(30.0, 10.0, 10.0),
             text_secondary: hsl(30.0, 5.0, 38.0),
             text_tertiary: hsl(30.0, 4.0, 56.0),
-            accent: hsl(221.0, 91.0, 52.0),
+            accent: Color32::from_rgb(10, 132, 255),
             accent_hover: hsl(221.0, 88.0, 46.0),
             accent_fg: hsl(20.0, 30.0, 99.0),
             accent_soft: hsla(221.0, 91.0, 52.0, 0.10),

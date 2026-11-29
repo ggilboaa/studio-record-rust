@@ -3785,6 +3785,7 @@ checksum = "6637bab7722d379c8b41ba849228d680cc12d0a45ba1fa2b48f2a30577a06731"
 name = "studio-record"
 version = "0.2.1"
 dependencies = [
+ "ab_glyph",
  "block2 0.6.2",
  "chrono",
  "cpal",

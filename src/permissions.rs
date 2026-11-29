@@ -197,3 +197,20 @@ pub fn wait_for(k: Kind, mut on_wait: impl FnMut(Status), stop: impl Fn() -> boo
         std::thread::sleep(std::time::Duration::from_millis(400));
     }
 }
+
+#[cfg(target_os = "macos")]
+#[link(name = "ApplicationServices", kind = "framework")]
+extern "C" {
+    fn AXIsProcessTrusted() -> bool;
+}
+
+#[cfg(target_os = "macos")]
+pub fn accessibility_granted() -> bool {
+    unsafe { AXIsProcessTrusted() }
+}
+
+#[cfg(target_os = "macos")]
+pub fn open_accessibility_settings() {
+    let _ = std::process::Command::new("/usr/bin/open")
+        .arg("x-apple.systempreferences:com.apple.preference.security?Privacy_Accessibility").spawn();
+}

@@ -5,10 +5,11 @@
 //! Virtual devices: BlackHole (macOS), VB-CABLE (Windows), a PulseAudio /
 //! PipeWire null sink (Linux). Any output device can be chosen.
 
+use crate::recording_audio::{ScreenSamples, SCREEN_RATE};
 use cpal::traits::{DeviceTrait, HostTrait, StreamTrait};
 use parking_lot::Mutex;
 use std::collections::VecDeque;
-use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU8, Ordering};
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -44,6 +45,13 @@ pub enum BridgeStatus {
     Error(String),
 }
 
+pub struct CallAudio {
+    pub screen: crossbeam_channel::Receiver<ScreenSamples>,
+    pub screen_audible: Arc<AtomicBool>,
+    pub screen_volume: Arc<AtomicU8>,
+    pub mic_volume: Arc<AtomicU8>,
+}
+
 pub struct AudioBridge {
     stop: Arc<AtomicBool>,
     pub status: Arc<Mutex<BridgeStatus>>,
@@ -51,13 +59,13 @@ pub struct AudioBridge {
 }
 
 impl AudioBridge {
-    pub fn start(mic: Option<String>, output: String, muted: Arc<AtomicBool>) -> AudioBridge {
+    pub fn start(mic: Option<String>, output: String, muted: Arc<AtomicBool>, audio: CallAudio) -> AudioBridge {
         let stop = Arc::new(AtomicBool::new(false));
         let status = Arc::new(Mutex::new(BridgeStatus::Starting));
         let level = Arc::new(AtomicU32::new(0));
         let (s2, st2, l2) = (stop.clone(), status.clone(), level.clone());
         let _ = std::thread::Builder::new().name("audio bridge".into()).spawn(move || {
-            if let Err(e) = run(mic, &output, muted, &s2, &st2, l2) {
+            if let Err(e) = run(mic, &output, muted, audio, &s2, &st2, l2) {
                 *st2.lock() = BridgeStatus::Error(e);
             }
         });
@@ -80,13 +88,16 @@ fn find(host: &cpal::Host, name: &str, input: bool) -> Option<cpal::Device> {
     list.into_iter().find(|d| d.description().map(|x| x.name() == name).unwrap_or(false))
 }
 
-fn run(mic: Option<String>, output: &str, muted: Arc<AtomicBool>, stop: &AtomicBool, status: &Mutex<BridgeStatus>, level: Arc<AtomicU32>) -> Result<(), String> {
+fn run(mic: Option<String>, output: &str, muted: Arc<AtomicBool>, audio: CallAudio, stop: &AtomicBool, status: &Mutex<BridgeStatus>, level: Arc<AtomicU32>) -> Result<(), String> {
     let host = cpal::default_host();
-    let input = match &mic {
-        Some(n) => find(&host, n, true).or_else(|| host.default_input_device()),
-        None => host.default_input_device(),
-    }
-    .ok_or("No microphone found.")?;
+    let safe_input = |device: &cpal::Device| device.description().is_ok_and(|description| {
+        let name = description.name();
+        name != output && !is_virtual_name(name)
+    });
+    let input = mic.as_deref().and_then(|name| find(&host, name, true)).filter(safe_input)
+        .or_else(|| host.default_input_device().filter(safe_input))
+        .or_else(|| host.input_devices().ok()?.find(safe_input))
+        .ok_or("No physical microphone found for call audio.")?;
     let out_dev = find(&host, output, false).ok_or_else(|| format!("\u{201c}{output}\u{201d} isn't connected."))?;
     let in_cfg = input.default_input_config().map_err(|e| e.to_string())?;
     let out_cfg = out_dev.default_output_config().map_err(|e| e.to_string())?;
@@ -148,12 +159,40 @@ fn run(mic: Option<String>, output: &str, muted: Arc<AtomicBool>, stop: &AtomicB
     .map_err(|e| e.to_string())?;
 
     let b_out = buf.clone();
-    let pull = move |out: &mut dyn FnMut(usize, f32), frames: usize| {
-        let mut q = b_out.lock();
+    let screen_ratio = out_cfg.sample_rate() as f64 / SCREEN_RATE as f64;
+    let mut screen_phase = 0.0_f64;
+    let mut screen_frames = VecDeque::with_capacity(max_len);
+    let mut pull = move |out: &mut dyn FnMut(usize, f32), frames: usize| {
+        let mut mic_frames = b_out.lock();
+        let screen_on = audio.screen_audible.load(Ordering::Relaxed);
+        if !screen_on {
+            screen_frames.clear();
+            screen_phase = 0.0;
+        }
+        for packet in audio.screen.try_iter().take(12) {
+            if !screen_on || packet.received_at.elapsed() > Duration::from_millis(180) {
+                continue;
+            }
+            for pair in packet.interleaved.chunks_exact(2) {
+                let stereo = [finite_sample(pair[0]), finite_sample(pair[1])];
+                screen_phase += screen_ratio;
+                while screen_phase >= 1.0 {
+                    if screen_frames.len() == max_len {
+                        screen_frames.pop_front();
+                    }
+                    screen_frames.push_back(stereo);
+                    screen_phase -= 1.0;
+                }
+            }
+        }
+        let mic_gain = if muted.load(Ordering::Relaxed) { 0.0 } else { audio.mic_volume.load(Ordering::Relaxed) as f32 / 100.0 };
+        let screen_gain = audio.screen_volume.load(Ordering::Relaxed) as f32 / 100.0;
         for i in 0..frames {
-            let v = q.pop_front().unwrap_or(0.0);
-            for c in 0..out_ch {
-                out(i * out_ch + c, v);
+            let mic = mic_frames.pop_front().unwrap_or(0.0) * mic_gain;
+            let screen = screen_frames.pop_front().unwrap_or([0.0; 2]);
+            for channel in 0..out_ch {
+                let sample = if out_ch == 1 { (screen[0] + screen[1]) * 0.5 } else { screen[channel % 2] };
+                out(i * out_ch + channel, mix_call_sample(mic, sample * screen_gain));
             }
         }
     };
@@ -186,4 +225,25 @@ fn run(mic: Option<String>, output: &str, muted: Arc<AtomicBool>, stop: &AtomicB
         std::thread::sleep(Duration::from_millis(50));
     }
     Ok(())
+}
+
+fn finite_sample(value: f32) -> f32 {
+    if value.is_finite() { value } else { 0.0 }
+}
+
+fn mix_call_sample(mic: f32, screen: f32) -> f32 {
+    (finite_sample(mic) + finite_sample(screen)).clamp(-1.0, 1.0)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn call_mix_keeps_each_channel_independent_and_limits_peaks() {
+        assert_eq!(mix_call_sample(0.0, 0.5), 0.5);
+        assert_eq!(mix_call_sample(0.25, 0.0), 0.25);
+        assert_eq!(mix_call_sample(0.25, 0.5), 0.75);
+        assert_eq!(mix_call_sample(0.75, 0.5), 1.0);
+    }
 }

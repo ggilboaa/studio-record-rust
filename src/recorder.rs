@@ -186,7 +186,7 @@ pub fn encoder_label(enc: &str) -> &'static str {
 }
 
 fn encoder_args(enc: &str, height: u32, high_quality: bool) -> Vec<String> {
-    let mbps = if height >= 1080 { 8 } else { 5 };
+    let mbps = if height >= 2160 { 28 } else if height >= 1080 { 8 } else { 5 };
     let b = format!("{}M", if high_quality { mbps * 2 } else { mbps });
     let v: Vec<&str> = match enc {
         "h264_videotoolbox" => vec!["-c:v", enc, "-b:v", &b, "-realtime", "1", "-allow_sw", "1", "-profile:v", "high"],
@@ -245,9 +245,20 @@ pub struct Recording {
     stop: Arc<AtomicBool>,
 }
 
+pub fn recording_stem(prefix: &str, timestamp: bool, now: chrono::DateTime<chrono::Local>) -> String {
+    let cleaned: String = prefix.trim().chars().map(|c| {
+        if c.is_control() || "/\\:*?\"<>|".contains(c) { '_' } else { c }
+    }).take(64).collect();
+    let cleaned = cleaned.trim_matches('.');
+    let prefix = if cleaned.trim().is_empty() { "StudioRecord" } else { cleaned };
+    if timestamp { format!("{prefix} {}", now.format("%Y-%m-%d %H.%M.%S%.3f")) } else { prefix.into() }
+}
+
 pub struct RecordRequest {
     pub ffmpeg: PathBuf,
     pub high_quality: bool,
+    pub prefix: String,
+    pub timestamp: bool,
     pub encoder: String,
     pub folder: PathBuf,
     pub mic: Option<String>,
@@ -267,10 +278,24 @@ impl Recording {
 
     pub fn start(req: RecordRequest) -> Result<Recording, String> {
         std::fs::create_dir_all(&req.folder).map_err(|e| format!("Can't use the recordings folder: {e}"))?;
-        let stamp = chrono::Local::now().format("%Y-%m-%d at %H.%M.%S%.3f").to_string();
-        let base = format!("Lecture {stamp}");
-        let final_path = req.folder.join(format!("{base}.mp4"));
-        let video_tmp = req.folder.join(format!(".{base}.video.mkv"));
+        let stem = recording_stem(&req.prefix, req.timestamp, chrono::Local::now());
+        let (base, final_path, video_tmp) = (1..=100_000).find_map(|n| {
+            let base = if n == 1 { stem.clone() } else { format!("{stem} ({n})") };
+            let final_path = req.folder.join(format!("{base}.mp4"));
+            let video_tmp = req.folder.join(format!(".{base}.video.mkv"));
+            if final_path.exists() {
+                return None;
+            }
+            match std::fs::OpenOptions::new().write(true).create_new(true).open(&video_tmp) {
+                Ok(_) if final_path.exists() => {
+                    let _ = std::fs::remove_file(video_tmp);
+                    None
+                }
+                Ok(_) => Some(Ok((base, final_path, video_tmp))),
+                Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => None,
+                Err(error) => Some(Err(format!("Can't reserve an output file: {error}"))),
+            }
+        }).ok_or("Too many recordings have the same name.")??;
         let mic_tmp = req.folder.join(format!(".{base}.audio.wav"));
         let screen_tmp = req.folder.join(format!(".{base}.screen.wav"));
         let log_path = data_dir().join("last-recording.log");
@@ -291,7 +316,10 @@ impl Recording {
             .stdout(Stdio::null())
             .stderr(log.map(Stdio::from).unwrap_or_else(Stdio::null))
             .spawn()
-            .map_err(|e| format!("Couldn't start the recording engine: {e}"))?;
+            .map_err(|e| {
+                let _ = std::fs::remove_file(&video_tmp);
+                format!("Couldn't start the recording engine: {e}")
+            })?;
         let mut stdin = child.stdin.take().ok_or("No pipe to the recording engine")?;
 
         let (tx, rx): (Sender<FrameRef>, Receiver<FrameRef>) = bounded(3);
@@ -490,6 +518,14 @@ fn finalize(ffmpeg: &Path, video: &Path, audio: &[TrackFile], out: &Path) -> Res
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn recording_filename_cannot_escape_its_folder() {
+        let now = chrono::Local::now();
+        assert_eq!(super::recording_stem("..", false, now), "StudioRecord");
+        assert_eq!(super::recording_stem("../שיעור:א", false, now), "_שיעור_א");
+        assert!(super::recording_stem("Lesson", true, now).starts_with("Lesson "));
+    }
+
     use super::*;
 
     fn video_fixture(ffmpeg: &Path, dir: &Path) -> PathBuf {

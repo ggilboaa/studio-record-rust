@@ -433,6 +433,38 @@ fn shareable_content() -> Result<Retained<SCShareableContent>, String> {
     }
 }
 
+static WINDOW_OWNERS: std::sync::OnceLock<Mutex<std::collections::HashMap<u32, i32>>> = std::sync::OnceLock::new();
+
+#[link(name = "CoreGraphics", kind = "framework")]
+extern "C" {
+    fn CGEventCreateKeyboardEvent(source: *const std::ffi::c_void, key: u16, key_down: bool) -> *const std::ffi::c_void;
+    fn CGEventPostToPid(pid: i32, event: *const std::ffi::c_void);
+}
+#[link(name = "CoreFoundation", kind = "framework")]
+extern "C" {
+    fn CFRelease(value: *const std::ffi::c_void);
+}
+
+pub fn navigate_window(device: &str, forward: bool) -> bool {
+    if !crate::permissions::accessibility_granted() {
+        return false;
+    }
+    let owner = device.strip_prefix("window:").and_then(|id| id.parse().ok())
+        .and_then(|id| WINDOW_OWNERS.get()?.lock().get(&id).copied());
+    let Some(owner) = owner else { return false };
+    unsafe {
+        for key_down in [true, false] {
+            let event = CGEventCreateKeyboardEvent(std::ptr::null(), if forward { 124 } else { 123 }, key_down);
+            if event.is_null() {
+                return false;
+            }
+            CGEventPostToPid(owner, event);
+            CFRelease(event);
+        }
+    }
+    true
+}
+
 /// Windows you can share, newest-first as the system reports them.
 pub fn list_windows() -> Vec<DeviceInfo> {
     if !screen_recording_allowed() {
@@ -441,6 +473,7 @@ pub fn list_windows() -> Vec<DeviceInfo> {
     let Ok(content) = shareable_content() else { return Vec::new() };
     let me = std::process::id() as i32;
     let mut out = Vec::new();
+    let mut owners = std::collections::HashMap::new();
     autoreleasepool(|_| unsafe {
         for w in content.windows().iter() {
             if w.windowLayer() != 0 {
@@ -453,6 +486,9 @@ pub fn list_windows() -> Vec<DeviceInfo> {
             let app = w.owningApplication();
             if app.as_ref().is_some_and(|a| a.processID() == me) {
                 continue;
+            }
+            if let Some(owner) = &app {
+                owners.insert(w.windowID(), owner.processID());
             }
             let app_name = app.map(|a| a.applicationName().to_string()).unwrap_or_default();
             let title = w.title().map(|t| t.to_string()).unwrap_or_default();
@@ -472,6 +508,7 @@ pub fn list_windows() -> Vec<DeviceInfo> {
             });
         }
     });
+    *WINDOW_OWNERS.get_or_init(Default::default).lock() = owners;
     out
 }
 
@@ -494,13 +531,19 @@ fn run_sck(ctx: &CaptureCtx, target: Target) -> Result<(), String> {
     let last_frame_ms = Arc::new(AtomicU64::new(0));
     let epoch = Instant::now();
     let (stream, _delegate, _queue, window_size) = autoreleasepool(|_| unsafe {
+        let is_zoom = |app: &objc2_screen_capture_kit::SCRunningApplication| {
+            let id = app.bundleIdentifier().to_string();
+            id.eq_ignore_ascii_case("us.zoom.xos") || id.to_ascii_lowercase().starts_with("us.zoom.")
+        };
+        let mut allow_audio = true;
         let (filter, w_pt, h_pt, scale): (Retained<SCContentFilter>, f64, f64, f64) = match target {
             Target::Display(id) => {
                 let d = content.displays().iter().find(|d| d.displayID() == id).ok_or("This display is no longer available.")?;
                 // Leave Studio Record's own windows out of the picture (no
-                // hall of mirrors, the control panel stays private).
+                // hall of mirrors, the control panel stays private). Exclude
+                // the Zoom call when sharing audio to avoid returning its sound.
                 let mine: Vec<Retained<objc2_screen_capture_kit::SCRunningApplication>> =
-                    content.applications().iter().filter(|a| a.processID() == me).collect();
+                    content.applications().iter().filter(|a| a.processID() == me || (ctx.opts.screen_audio.is_some() && is_zoom(a))).collect();
                 let mine_refs: Vec<&objc2_screen_capture_kit::SCRunningApplication> = mine.iter().map(|a| &**a).collect();
                 let apps = NSArray::from_slice(&mine_refs);
                 let none: Retained<NSArray<objc2_screen_capture_kit::SCWindow>> = NSArray::new();
@@ -511,6 +554,7 @@ fn run_sck(ctx: &CaptureCtx, target: Target) -> Result<(), String> {
             }
             Target::Window(id) => {
                 let w = content.windows().iter().find(|w| w.windowID() == id).ok_or("This window was closed.")?;
+                allow_audio = !w.owningApplication().as_deref().is_some_and(is_zoom);
                 let fr = w.frame();
                 let f = SCContentFilter::initWithDesktopIndependentWindow(SCContentFilter::alloc(), &w);
                 (f, fr.size.width, fr.size.height, 2.0)
@@ -525,7 +569,7 @@ fn run_sck(ctx: &CaptureCtx, target: Target) -> Result<(), String> {
         config.setShowsCursor(true);
         config.setQueueDepth(5);
         config.setIgnoreShadowsSingleWindow(true);
-        let audio = ctx.opts.screen_audio.clone().filter(|_| screen_audio_supported());
+        let audio = ctx.opts.screen_audio.clone().filter(|_| allow_audio && screen_audio_supported());
         if audio.is_some() {
             config.setCapturesAudio(true);
             config.setExcludesCurrentProcessAudio(true);

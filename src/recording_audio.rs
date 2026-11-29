@@ -92,10 +92,19 @@ impl InputTrack {
 #[derive(Clone, Default)]
 pub struct ScreenAudioFeed {
     sender: Arc<Mutex<Option<Sender<ScreenSamples>>>>,
+    bridge_sender: Arc<Mutex<Option<Sender<ScreenSamples>>>>,
     level: Arc<Mutex<Option<(Instant, f32)>>>,
 }
 
 impl ScreenAudioFeed {
+    pub fn connect_bridge(&self, sender: Sender<ScreenSamples>) {
+        *self.bridge_sender.lock() = Some(sender);
+    }
+
+    pub fn disconnect_bridge(&self) {
+        *self.bridge_sender.lock() = None;
+    }
+
     #[cfg(test)]
     fn sender(&self) -> Option<Sender<ScreenSamples>> {
         self.sender.lock().clone()
@@ -109,6 +118,9 @@ impl ScreenAudioFeed {
     pub fn submit(&self, received_at: Instant, interleaved: Vec<f32>) {
         let peak = interleaved.iter().filter(|sample| sample.is_finite()).fold(0.0_f32, |peak, sample| peak.max(sample.abs()));
         *self.level.lock() = Some((received_at, peak));
+        if let Some(sender) = self.bridge_sender.lock().as_ref() {
+            let _ = sender.try_send(ScreenSamples { received_at, interleaved: interleaved.clone() });
+        }
         if let Some(sender) = self.sender.lock().as_ref() {
             let _ = sender.try_send(ScreenSamples { received_at, interleaved });
         }

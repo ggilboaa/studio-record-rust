@@ -253,7 +253,8 @@ pub fn tile(ui: &mut Ui, t: &Tokens, size: egui::Vec2, icon: Option<Icon>, numbe
     } else {
         t.text_primary
     };
-    let top = pos2(r.center().x, r.top() + r.height() * 0.40);
+    let compact = r.height() < 46.0;
+    let top = pos2(r.center().x, if compact { r.center().y } else { r.top() + r.height() * 0.40 });
     if let Some(n) = number {
         p.text(top, Align2::CENTER_CENTER, n, font_semibold(18.0), fg);
     } else if let Some(ic) = icon {
@@ -261,11 +262,14 @@ pub fn tile(ui: &mut Ui, t: &Tokens, size: egui::Vec2, icon: Option<Icon>, numbe
         icons::paint(p, Rect::from_center_size(top, vec2(20.0, 20.0)), ic, fg);
     }
     let cap_c = if on { t.accent } else { t.text_secondary };
-    paint_text(p, pos2(r.center().x, r.bottom() - 11.0), Align2::CENTER_CENTER, &i18n::tr(caption), font_medium(10.5), cap_c);
-    resp.on_hover_cursor(egui::CursorIcon::PointingHand)
+    if !compact {
+        let clipped = p.with_clip_rect(r.shrink(2.0));
+        paint_text(&clipped, pos2(r.center().x, r.bottom() - 11.0), Align2::CENTER_CENTER, &i18n::tr(caption), font_medium(10.5), cap_c);
+    }
+    resp.accessible_name(i18n::tr(caption)).on_hover_tr(caption).on_hover_cursor(egui::CursorIcon::PointingHand)
 }
 
-pub fn scene_tab(ui: &mut Ui, t: &Tokens, size: egui::Vec2, number: usize, name: &str, active: bool) -> Response {
+pub fn scene_tab(ui: &mut Ui, t: &Tokens, size: egui::Vec2, number: usize, name: &str, active: bool, compact: bool) -> Response {
     let (rect, response) = ui.allocate_exact_size(size, Sense::click());
     let paint = ui.painter().with_clip_rect(rect.shrink(1.0));
     if active || response.hovered() {
@@ -274,15 +278,19 @@ pub fn scene_tab(ui: &mut Ui, t: &Tokens, size: egui::Vec2, number: usize, name:
     }
     let title = i18n::trf("Scene {}", &[&number]);
     let color = if active { t.accent } else { t.text_secondary };
-    paint_text(&paint, pos2(rect.center().x, rect.top() + rect.height() * 0.30),
-        Align2::CENTER_CENTER, &title, font_medium(10.0), color);
-    let mut job = text_job(name, font_semibold(12.0), color);
-    job.wrap.max_width = rect.width() - 10.0;
-    job.wrap.max_rows = 1;
-    job.wrap.break_anywhere = true;
-    let galley = paint.layout_job(job);
-    let center = pos2(rect.center().x, rect.top() + rect.height() * 0.68);
-    paint.galley(center - galley.size() / 2.0, galley, color);
+    if compact {
+        paint_text(&paint, rect.center(), Align2::CENTER_CENTER, &number.to_string(), font_semibold(14.0), color);
+    } else {
+        paint_text(&paint, pos2(rect.center().x, rect.top() + rect.height() * 0.30),
+            Align2::CENTER_CENTER, &title, font_medium(10.0), color);
+        let mut job = text_job(name, font_semibold(12.0), color);
+        job.wrap.max_width = rect.width() - 10.0;
+        job.wrap.max_rows = 1;
+        job.wrap.break_anywhere = true;
+        let galley = paint.layout_job(job);
+        let center = pos2(rect.center().x, rect.top() + rect.height() * 0.68);
+        paint.galley(center - galley.size() / 2.0, galley, color);
+    }
     response.accessible_name(format!("{title} · {name}")).on_hover_tr(name)
 }
 

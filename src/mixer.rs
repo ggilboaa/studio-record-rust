@@ -71,6 +71,27 @@ pub struct Scene {
     pub window: Option<WindowSource>,
     #[serde(default)]
     pub link_url: Option<String>,
+    #[serde(default)]
+    pub overlay_hidden: bool,
+    #[serde(default)]
+    pub shared_file: Option<String>,
+    #[serde(default)]
+    pub mirror_camera: Option<bool>,
+}
+
+impl Scene {
+    pub fn output_layout(&self) -> Layout {
+        match self.layout {
+            Layout::Pip { mut main, pip: Role::Camera } => {
+                if main == Role::Screen && self.shared_file.is_some() {
+                    main = Role::Link;
+                }
+                if self.overlay_hidden { Layout::Full(main) } else { Layout::Pip { main, pip: Role::Camera } }
+            }
+            Layout::Full(Role::Screen) if self.shared_file.is_some() => Layout::Full(Role::Link),
+            layout => layout,
+        }
+    }
 }
 
 #[derive(Clone, Copy, Debug, Serialize, Deserialize)]
@@ -123,15 +144,20 @@ pub struct WindowSource {
 pub const SCENE_SET: u32 = 2;
 
 pub fn default_scenes() -> Vec<Scene> {
-    vec![
-        Scene { name: "Face".into(), layout: Layout::Full(Role::Camera), overlay: None, window: None, link_url: None },
-        Scene { name: "Screen + Face".into(), layout: Layout::Pip { main: Role::Screen, pip: Role::Camera }, overlay: None, window: None, link_url: None },
-        Scene { name: "Link + Face".into(), layout: Layout::Pip { main: Role::Link, pip: Role::Camera }, overlay: None, window: None, link_url: None },
-        Scene { name: "iPad + Face".into(), layout: Layout::Pip { main: Role::Tablet, pip: Role::Camera }, overlay: None, window: None, link_url: None },
-        Scene { name: "Screen".into(), layout: Layout::Full(Role::Screen), overlay: None, window: None, link_url: None },
-        Scene { name: "Link".into(), layout: Layout::Full(Role::Link), overlay: None, window: None, link_url: None },
-        Scene { name: "iPad".into(), layout: Layout::Full(Role::Tablet), overlay: None, window: None, link_url: None },
-    ]
+    [
+        ("Camera", Layout::Full(Role::Camera)),
+        ("Window sharing", Layout::Pip { main: Role::Screen, pip: Role::Camera }),
+        ("Link", Layout::Pip { main: Role::Link, pip: Role::Camera }),
+    ].into_iter().map(|(name, layout)| Scene {
+        name: name.into(),
+        layout,
+        overlay: matches!(layout, Layout::Pip { .. }).then_some(Overlay { x: 0.96, y: 0.94, width: 0.18, shape: PipShape::Circle }),
+        window: None,
+        link_url: None,
+        overlay_hidden: false,
+        shared_file: None,
+        mirror_camera: None,
+    }).collect()
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -169,6 +195,7 @@ pub enum PipShape {
 pub enum OutputSize {
     P720,
     P1080,
+    P2160,
 }
 
 impl OutputSize {
@@ -176,12 +203,14 @@ impl OutputSize {
         match self {
             OutputSize::P720 => (1280, 720),
             OutputSize::P1080 => (1920, 1080),
+            OutputSize::P2160 => (3840, 2160),
         }
     }
     pub fn label(self) -> &'static str {
         match self {
             OutputSize::P720 => "720p",
             OutputSize::P1080 => "1080p",
+            OutputSize::P2160 => "4K",
         }
     }
 }
@@ -200,6 +229,7 @@ pub struct MixSettings {
     pub pip_size: PipSize,
     pub pip_shape: PipShape,
     pub mirror_camera: bool,
+    pub shared_overlay: Option<Overlay>,
     pub transition: Transition,
 }
 
@@ -212,6 +242,7 @@ impl Default for MixSettings {
             pip_size: PipSize::Medium,
             pip_shape: PipShape::Rounded,
             mirror_camera: false,
+            shared_overlay: None,
             transition: Transition::Fade,
         }
     }
@@ -227,6 +258,7 @@ pub struct MixerState {
     pub sources: HashMap<Role, FrameSlot>,
     /// Pause: outputs show a still of the last picture with a pause mark.
     pub hold: bool,
+    pub standby: Option<FrameRef>,
 }
 
 #[derive(Clone, Copy, Default)]
@@ -250,7 +282,7 @@ impl Mixer {
     pub fn start(settings: MixSettings, scenes: Vec<Scene>, active: usize) -> Mixer {
         let active = active.min(scenes.len().saturating_sub(1));
         let m = Mixer {
-            state: Arc::new(Mutex::new(MixerState { settings, scenes, active, from: None, sources: HashMap::new(), hold: false })),
+            state: Arc::new(Mutex::new(MixerState { settings, scenes, active, from: None, sources: HashMap::new(), hold: false, standby: None })),
             program: FrameSlot::default(),
             outputs: Arc::new(Mutex::new(Vec::new())),
             stats: Arc::new(Mutex::new(MixStats::default())),
@@ -321,7 +353,7 @@ impl Mixer {
         let mut held: Option<FrameRef> = None;
 
         while !self.stop.load(Ordering::SeqCst) {
-            let (settings, layout, from_layout, t, slots, hold) = {
+            let (settings, layout, from_layout, t, slots, hold, standby) = {
                 let mut s = self.state.lock();
                 let mut t = 1.0f32;
                 let mut from_layout = None;
@@ -331,11 +363,11 @@ impl Mixer {
                         s.from = None;
                     } else {
                         t = e.as_secs_f32() / FADE.as_secs_f32();
-                        from_layout = s.scenes.get(fi).map(|sc| (sc.layout, sc.overlay));
+                        from_layout = s.scenes.get(fi).map(|sc| (sc.output_layout(), sc.overlay, sc.mirror_camera));
                     }
                 }
-                let layout = s.scenes.get(s.active).map(|sc| (sc.layout, sc.overlay)).unwrap_or((Layout::Full(Role::Camera), None));
-                (s.settings.clone(), layout, from_layout, t, s.sources.clone(), s.hold)
+                let layout = s.scenes.get(s.active).map(|sc| (sc.output_layout(), sc.overlay, sc.mirror_camera)).unwrap_or((Layout::Full(Role::Camera), None, None));
+                (s.settings.clone(), layout, from_layout, t, s.sources.clone(), s.hold, s.standby.clone())
             };
             let period = Duration::from_secs_f64(1.0 / settings.fps.clamp(5, 60) as f64);
             let started = Instant::now();
@@ -351,11 +383,20 @@ impl Mixer {
                     held = self.program.get().filter(|f| f.width == w && f.height == h);
                 }
                 let buf = Arc::get_mut(&mut out).expect("unique");
-                match &held {
-                    Some(src) => buf.data.copy_from_slice(&src.data),
-                    None => buf.data.fill(0),
+                if let Some(card) = standby {
+                    buf.data.fill(0);
+                    for pixel in buf.data.chunks_exact_mut(4) {
+                        pixel[3] = 255;
+                    }
+                    painter.draw(&mut buf.data, w, h, &card, Rect { x: 0, y: 0, w: w as i32, h: h as i32 },
+                        Fit::Contain, false, Mask::None);
+                } else {
+                    match &held {
+                        Some(src) => buf.data.copy_from_slice(&src.data),
+                        None => buf.data.fill(0),
+                    }
+                    paint_hold(&mut buf.data, w, h);
                 }
-                paint_hold(&mut buf.data, w, h);
                 buf.restamp();
                 for (_, tx) in self.outputs.lock().iter() {
                     let _ = tx.try_send(out.clone());
@@ -520,7 +561,7 @@ struct Painter {
 }
 
 impl Painter {
-    fn paint(&mut self, (layout, overlay): (Layout, Option<Overlay>), frames: &HashMap<Role, FrameRef>, s: &MixSettings, out: &mut [u8], w: u32, h: u32) {
+    fn paint(&mut self, (layout, overlay, mirror): (Layout, Option<Overlay>, Option<bool>), frames: &HashMap<Role, FrameRef>, s: &MixSettings, out: &mut [u8], w: u32, h: u32) {
         for px in out.chunks_exact_mut(4) {
             px[0] = BACKGROUND[0];
             px[1] = BACKGROUND[1];
@@ -530,7 +571,8 @@ impl Painter {
         let (wi, hi) = (w as i32, h as i32);
         let fit_for = |r: Role| if r == Role::Camera { Fit::Cover } else { Fit::Contain };
         let _ = Role::Link;
-        let mirror_for = |r: Role| r == Role::Camera && s.mirror_camera;
+        let mirror = if s.shared_overlay.is_some() { s.mirror_camera } else { mirror.unwrap_or(s.mirror_camera) };
+        let mirror_for = |r: Role| r == Role::Camera && mirror;
         match layout {
             Layout::Full(r) => {
                 if let Some(f) = frames.get(&r) {
@@ -543,7 +585,7 @@ impl Painter {
                     self.draw(out, w, h, f, Rect { x: 0, y: 0, w: wi, h: hi }, fit_for(main), mirror_for(main), Mask::None);
                 }
                 if let Some(f) = frames.get(&pip) {
-                    let overlay = overlay.unwrap_or_else(|| Overlay::from_settings(s));
+                    let overlay = s.shared_overlay.or(overlay).unwrap_or_else(|| Overlay::from_settings(s));
                     let r = overlay.rect(wi, hi);
                     let mask = match overlay.shape {
                         PipShape::Rounded => Mask::Rounded(r.h as f32 * 0.09),
@@ -726,7 +768,7 @@ pub fn layout_boxes(layout: Layout, overlay: Option<Overlay>, s: &MixSettings) -
     match layout {
         Layout::Full(r) => vec![(r, [0.0, 0.0, 1.0, 1.0], false)],
         Layout::Pip { main, pip } => {
-            let overlay = overlay.unwrap_or_else(|| Overlay::from_settings(s));
+            let overlay = s.shared_overlay.or(overlay).unwrap_or_else(|| Overlay::from_settings(s));
             let r = overlay.rect(w as i32, h as i32);
             vec![
                 (main, [0.0, 0.0, 1.0, 1.0], false),

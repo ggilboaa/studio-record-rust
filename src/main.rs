@@ -16,6 +16,8 @@ mod link;
 #[cfg(target_os = "macos")]
 mod macapp;
 mod mixer;
+#[cfg(target_os = "macos")]
+mod menu_bar;
 mod permissions;
 mod recorder;
 mod recording_audio;
