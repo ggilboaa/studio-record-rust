@@ -13,6 +13,7 @@ pub enum Icon {
     Stop,
     Broadcast,
     Window,
+    Settings,
     Folder,
     Sun,
     Moon,
@@ -70,6 +71,15 @@ pub fn paint(p: &Painter, rect: Rect, icon: Icon, color: Color32) {
             arc(p, c, 4.5 * u, std::f32::consts::PI - 0.8, std::f32::consts::PI + 0.8, s);
             arc(p, c, 7.5 * u, -0.7, 0.7, s);
             arc(p, c, 7.5 * u, std::f32::consts::PI - 0.7, std::f32::consts::PI + 0.7, s);
+        }
+        Icon::Settings => {
+            p.circle_stroke(c, 2.2 * u, s);
+            p.circle_stroke(c, 5.4 * u, s);
+            for tooth in 0..8 {
+                let angle = tooth as f32 * std::f32::consts::TAU / 8.0;
+                let direction = vec2(angle.cos(), angle.sin());
+                p.line_segment([c + direction * 5.4 * u, c + direction * 7.5 * u], s);
+            }
         }
         Icon::Window => {
             p.rect_stroke(r(2.5, 3.5, 17.5, 16.5), 2.0 * u, s, egui::StrokeKind::Middle);

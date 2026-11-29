@@ -61,7 +61,7 @@ impl InputTrack {
         *self.state.lock() = InputState::Error(message);
     }
 
-    fn write(&self, writer: &mut Writer, samples: impl Iterator<Item = f32>) -> Result<(), String> {
+    fn write(&self, mut writer: Option<&mut Writer>, samples: impl Iterator<Item = f32>) -> Result<(), String> {
         let gain = if self.muted.load(Relaxed) {
             0.0
         } else {
@@ -74,9 +74,9 @@ impl InputTrack {
             } else {
                 0.0
             };
-            writer
-                .write_sample(sample)
-                .map_err(|error| error.to_string())?;
+            if let Some(writer) = writer.as_deref_mut() {
+                writer.write_sample(sample).map_err(|error| error.to_string())?;
+            }
             peak = peak.max(sample.abs());
         }
         self.level
@@ -90,11 +90,28 @@ impl InputTrack {
 }
 
 #[derive(Clone, Default)]
-pub struct ScreenAudioFeed(Arc<Mutex<Option<Sender<ScreenSamples>>>>);
+pub struct ScreenAudioFeed {
+    sender: Arc<Mutex<Option<Sender<ScreenSamples>>>>,
+    level: Arc<Mutex<Option<(Instant, f32)>>>,
+}
 
 impl ScreenAudioFeed {
-    pub fn sender(&self) -> Option<Sender<ScreenSamples>> {
-        self.0.lock().clone()
+    #[cfg(test)]
+    fn sender(&self) -> Option<Sender<ScreenSamples>> {
+        self.sender.lock().clone()
+    }
+
+    pub fn level(&self) -> f32 {
+        self.level.lock().filter(|(time, _)| time.elapsed() < Duration::from_millis(400)).map_or(0.0, |(_, level)| level)
+    }
+
+    #[cfg(target_os = "macos")]
+    pub fn submit(&self, received_at: Instant, interleaved: Vec<f32>) {
+        let peak = interleaved.iter().filter(|sample| sample.is_finite()).fold(0.0_f32, |peak, sample| peak.max(sample.abs()));
+        *self.level.lock() = Some((received_at, peak));
+        if let Some(sender) = self.sender.lock().as_ref() {
+            let _ = sender.try_send(ScreenSamples { received_at, interleaved });
+        }
     }
 }
 
@@ -195,7 +212,7 @@ fn record_position(t0: Instant, at: Instant, pauses: &PauseTime) -> Duration {
 
 pub fn microphone(
     mic: Option<String>,
-    path: PathBuf,
+    path: Option<PathBuf>,
     t0: Instant,
     paused: Arc<AtomicBool>,
     pauses: PauseTime,
@@ -218,7 +235,7 @@ pub fn microphone(
             .map_err(|error| error.to_string())?;
         let channels = config.channels();
         let rate = config.sample_rate();
-        let writer = Arc::new(Mutex::new(Some(wav_writer(&path, channels, rate)?)));
+        let writer = Arc::new(Mutex::new(path.as_deref().map(|path| wav_writer(path, channels, rate)).transpose()?));
         let first = Arc::new(Mutex::new(None));
         let (sink, first_sample, report) = (writer.clone(), first.clone(), track.clone());
         let stop_on_write_error = stop.clone();
@@ -232,11 +249,9 @@ pub fn microphone(
             first_sample
                 .lock()
                 .get_or_insert_with(|| record_position(t0, start, &pauses));
-            if let Some(writer) = sink.lock().as_mut() {
-                if let Err(error) = report.write(writer, samples) {
-                    report.fail(error);
-                    stop_on_write_error.store(true, Relaxed);
-                }
+            if let Err(error) = report.write(sink.lock().as_mut(), samples) {
+                report.fail(error);
+                stop_on_write_error.store(true, Relaxed);
             }
         };
         let stop_on_input_error = stop.clone();
@@ -276,6 +291,7 @@ pub fn microphone(
             writer.finalize().map_err(|error| error.to_string())?;
         }
         let offset = *first.lock();
+        let Some(path) = path else { return Ok(None) };
         if offset.is_none() {
             let _ = std::fs::remove_file(&path);
         }
@@ -294,7 +310,7 @@ pub fn screen(
     AudioCapture::spawn("recording screen audio", track.clone(), move |stop| {
         let mut writer = wav_writer(&path, SCREEN_CHANNELS, SCREEN_RATE)?;
         let (sender, receiver) = bounded::<ScreenSamples>(32);
-        *feed.0.lock() = Some(sender.clone());
+        *feed.sender.lock() = Some(sender.clone());
         let mut first = None;
         let mut frames_written = 0u64;
         let result = (|| {
@@ -324,12 +340,12 @@ pub fn screen(
                     }
                     frames_written = expected_frame;
                 }
-                track.write(&mut writer, packet.interleaved.into_iter())?;
+                track.write(Some(&mut writer), packet.interleaved.into_iter())?;
                 frames_written += frames as u64;
             }
             Ok::<_, String>(())
         })();
-        let mut route = feed.0.lock();
+        let mut route = feed.sender.lock();
         if route
             .as_ref()
             .is_some_and(|active| active.same_channel(&sender))
@@ -357,12 +373,12 @@ mod tests {
         let path =
             std::env::temp_dir().join(format!("studio-record-controls-{}.wav", std::process::id()));
         let mut writer = wav_writer(&path, 1, SCREEN_RATE).unwrap();
-        mic.write(&mut writer, [0.8].into_iter()).unwrap();
-        screen.write(&mut writer, [0.8].into_iter()).unwrap();
+        mic.write(Some(&mut writer), [0.8].into_iter()).unwrap();
+        screen.write(Some(&mut writer), [0.8].into_iter()).unwrap();
         mic.set_muted(true);
         screen.set_volume(25);
-        mic.write(&mut writer, [0.8].into_iter()).unwrap();
-        screen.write(&mut writer, [0.8].into_iter()).unwrap();
+        mic.write(Some(&mut writer), [0.8].into_iter()).unwrap();
+        screen.write(Some(&mut writer), [0.8].into_iter()).unwrap();
         writer.finalize().unwrap();
         let mut reader = hound::WavReader::open(&path).unwrap();
         let samples: Vec<_> = reader.samples::<f32>().map(Result::unwrap).collect();
@@ -388,7 +404,7 @@ mod tests {
             .expect("a display is required");
         let feed = ScreenAudioFeed::default();
         let (sender, receiver) = bounded(32);
-        *feed.0.lock() = Some(sender);
+        *feed.sender.lock() = Some(sender);
         let handle = capture::open(
             &display,
             CaptureOptions {

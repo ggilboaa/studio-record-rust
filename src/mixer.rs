@@ -65,19 +65,63 @@ impl Layout {
 pub struct Scene {
     pub name: String,
     pub layout: Layout,
+    #[serde(default)]
+    pub overlay: Option<Overlay>,
+}
+
+#[derive(Clone, Copy, Debug, Serialize, Deserialize)]
+pub struct Overlay {
+    pub x: f32,
+    pub y: f32,
+    pub width: f32,
+    pub shape: PipShape,
+}
+
+impl Overlay {
+    pub fn from_settings(settings: &MixSettings) -> Self {
+        let width = settings.pip_size.fraction()
+            * if settings.pip_shape == PipShape::Circle { 0.75 } else { 1.0 };
+        let height = match settings.pip_shape {
+            PipShape::Rounded => width,
+            PipShape::Circle => width * 16.0 / 9.0,
+        };
+        let x = 0.022 / (1.0 - width);
+        let y = (0.022 * 16.0 / 9.0) / (1.0 - height);
+        let (x, y) = match settings.pip_corner {
+            Corner::TopLeft => (x, y),
+            Corner::TopRight => (1.0 - x, y),
+            Corner::BottomLeft => (x, 1.0 - y),
+            Corner::BottomRight => (1.0 - x, 1.0 - y),
+        };
+        Self { x, y, width, shape: settings.pip_shape }
+    }
+
+    fn rect(self, w: i32, h: i32) -> Rect {
+        let width = ((w as f32 * self.width.clamp(0.05, 1.0)) as i32).clamp(1, w);
+        let (width, height) = match self.shape {
+            PipShape::Rounded => (width, (width * 9 / 16).clamp(1, h)),
+            PipShape::Circle => (width.min(h), width.min(h)),
+        };
+        Rect {
+            x: (self.x.clamp(0.0, 1.0) * (w - width) as f32).round() as i32,
+            y: (self.y.clamp(0.0, 1.0) * (h - height) as f32).round() as i32,
+            w: width,
+            h: height,
+        }
+    }
 }
 
 pub const SCENE_SET: u32 = 2;
 
 pub fn default_scenes() -> Vec<Scene> {
     vec![
-        Scene { name: "Face".into(), layout: Layout::Full(Role::Camera) },
-        Scene { name: "Screen + Face".into(), layout: Layout::Pip { main: Role::Screen, pip: Role::Camera } },
-        Scene { name: "Link + Face".into(), layout: Layout::Pip { main: Role::Link, pip: Role::Camera } },
-        Scene { name: "iPad + Face".into(), layout: Layout::Pip { main: Role::Tablet, pip: Role::Camera } },
-        Scene { name: "Screen".into(), layout: Layout::Full(Role::Screen) },
-        Scene { name: "Link".into(), layout: Layout::Full(Role::Link) },
-        Scene { name: "iPad".into(), layout: Layout::Full(Role::Tablet) },
+        Scene { name: "Face".into(), layout: Layout::Full(Role::Camera), overlay: None },
+        Scene { name: "Screen + Face".into(), layout: Layout::Pip { main: Role::Screen, pip: Role::Camera }, overlay: None },
+        Scene { name: "Link + Face".into(), layout: Layout::Pip { main: Role::Link, pip: Role::Camera }, overlay: None },
+        Scene { name: "iPad + Face".into(), layout: Layout::Pip { main: Role::Tablet, pip: Role::Camera }, overlay: None },
+        Scene { name: "Screen".into(), layout: Layout::Full(Role::Screen), overlay: None },
+        Scene { name: "Link".into(), layout: Layout::Full(Role::Link), overlay: None },
+        Scene { name: "iPad".into(), layout: Layout::Full(Role::Tablet), overlay: None },
     ]
 }
 
@@ -278,10 +322,10 @@ impl Mixer {
                         s.from = None;
                     } else {
                         t = e.as_secs_f32() / FADE.as_secs_f32();
-                        from_layout = s.scenes.get(fi).map(|sc| sc.layout);
+                        from_layout = s.scenes.get(fi).map(|sc| (sc.layout, sc.overlay));
                     }
                 }
-                let layout = s.scenes.get(s.active).map(|sc| sc.layout).unwrap_or(Layout::Full(Role::Camera));
+                let layout = s.scenes.get(s.active).map(|sc| (sc.layout, sc.overlay)).unwrap_or((Layout::Full(Role::Camera), None));
                 (s.settings.clone(), layout, from_layout, t, s.sources.clone(), s.hold)
             };
             let period = Duration::from_secs_f64(1.0 / settings.fps.clamp(5, 60) as f64);
@@ -467,7 +511,7 @@ struct Painter {
 }
 
 impl Painter {
-    fn paint(&mut self, layout: Layout, frames: &HashMap<Role, FrameRef>, s: &MixSettings, out: &mut [u8], w: u32, h: u32) {
+    fn paint(&mut self, (layout, overlay): (Layout, Option<Overlay>), frames: &HashMap<Role, FrameRef>, s: &MixSettings, out: &mut [u8], w: u32, h: u32) {
         for px in out.chunks_exact_mut(4) {
             px[0] = BACKGROUND[0];
             px[1] = BACKGROUND[1];
@@ -490,24 +534,12 @@ impl Painter {
                     self.draw(out, w, h, f, Rect { x: 0, y: 0, w: wi, h: hi }, fit_for(main), mirror_for(main), Mask::None);
                 }
                 if let Some(f) = frames.get(&pip) {
-                    let margin = (wi as f32 * 0.022) as i32;
-                    let pw = (wi as f32 * s.pip_size.fraction()) as i32;
-                    let ph = match s.pip_shape {
-                        PipShape::Rounded => pw * 9 / 16,
-                        PipShape::Circle => pw * 3 / 4,
-                    };
-                    let pw = if s.pip_shape == PipShape::Circle { ph } else { pw };
-                    let (x, y) = match s.pip_corner {
-                        Corner::TopLeft => (margin, margin),
-                        Corner::TopRight => (wi - pw - margin, margin),
-                        Corner::BottomLeft => (margin, hi - ph - margin),
-                        Corner::BottomRight => (wi - pw - margin, hi - ph - margin),
-                    };
-                    let mask = match s.pip_shape {
-                        PipShape::Rounded => Mask::Rounded(ph as f32 * 0.09),
+                    let overlay = overlay.unwrap_or_else(|| Overlay::from_settings(s));
+                    let r = overlay.rect(wi, hi);
+                    let mask = match overlay.shape {
+                        PipShape::Rounded => Mask::Rounded(r.h as f32 * 0.09),
                         PipShape::Circle => Mask::Circle,
                     };
-                    let r = Rect { x, y, w: pw, h: ph };
                     shadow(out, w, h, r, mask);
                     self.draw(out, w, h, f, r, Fit::Cover, mirror_for(pip), mask);
                 }
@@ -678,26 +710,19 @@ fn shadow(out: &mut [u8], ow: u32, oh: u32, r: Rect, mask: Mask) {
 }
 
 /// Where each source lands in a layout, as fractions of the output
-/// (x, y, w, h) — used to draw the scene cards and the preview overlays.
-pub fn layout_boxes(layout: Layout, s: &MixSettings) -> Vec<(Role, [f32; 4], bool)> {
+/// (x, y, w, h) for the source indicators in the preview.
+pub fn layout_boxes(layout: Layout, overlay: Option<Overlay>, s: &MixSettings) -> Vec<(Role, [f32; 4], bool)> {
     let (w, h) = (1600.0f32, 900.0f32);
     let n = |x: f32, y: f32, bw: f32, bh: f32| [x / w, y / h, bw / w, bh / h];
     match layout {
         Layout::Full(r) => vec![(r, [0.0, 0.0, 1.0, 1.0], false)],
         Layout::Pip { main, pip } => {
-            let margin = w * 0.022;
-            let pw = w * s.pip_size.fraction();
-            let (pw, ph) = match s.pip_shape {
-                PipShape::Rounded => (pw, pw * 9.0 / 16.0),
-                PipShape::Circle => (pw * 0.75, pw * 0.75),
-            };
-            let (x, y) = match s.pip_corner {
-                Corner::TopLeft => (margin, margin),
-                Corner::TopRight => (w - pw - margin, margin),
-                Corner::BottomLeft => (margin, h - ph - margin),
-                Corner::BottomRight => (w - pw - margin, h - ph - margin),
-            };
-            vec![(main, [0.0, 0.0, 1.0, 1.0], false), (pip, n(x, y, pw, ph), s.pip_shape == PipShape::Circle)]
+            let overlay = overlay.unwrap_or_else(|| Overlay::from_settings(s));
+            let r = overlay.rect(w as i32, h as i32);
+            vec![
+                (main, [0.0, 0.0, 1.0, 1.0], false),
+                (pip, n(r.x as f32, r.y as f32, r.w as f32, r.h as f32), overlay.shape == PipShape::Circle),
+            ]
         }
         Layout::Split { left, right } => {
             let pad = w * 0.025;
@@ -709,5 +734,28 @@ pub fn layout_boxes(layout: Layout, s: &MixSettings) -> Vec<(Role, [f32; 4], boo
                 (right, n(pad * 2.0 + lw, (h - rh) / 2.0, rw, rh), false),
             ]
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn each_scene_uses_its_own_camera_geometry() {
+        let layout = Layout::Pip { main: Role::Link, pip: Role::Camera };
+        let settings = MixSettings::default();
+        let center = Overlay { x: 0.5, y: 0.5, width: 0.4, shape: PipShape::Circle };
+        let corner = Overlay { x: 1.0, y: 1.0, width: 0.2, shape: PipShape::Rounded };
+
+        let (_, first, circle) = layout_boxes(layout, Some(center), &settings)[1];
+        let (_, second, rounded) = layout_boxes(layout, Some(corner), &settings)[1];
+        assert!(circle);
+        assert!(!rounded);
+        assert!((first[0] + first[2] / 2.0 - 0.5).abs() < 0.001);
+        assert!((first[1] + first[3] / 2.0 - 0.5).abs() < 0.001);
+        assert!((second[0] + second[2] - 1.0).abs() < 0.001);
+        assert!((second[1] + second[3] - 1.0).abs() < 0.001);
+        assert!(second[2] < first[2]);
     }
 }

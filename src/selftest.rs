@@ -52,8 +52,8 @@ pub fn run(secs: u64) -> i32 {
 
     let settings = MixSettings { size: mixer::OutputSize::P720, ..Default::default() };
     let scenes = vec![
-        Scene { name: "Screen + Face".into(), layout: Layout::Pip { main: Role::Screen, pip: Role::Camera } },
-        Scene { name: "Face".into(), layout: Layout::Full(Role::Camera) },
+        Scene { name: "Screen + Face".into(), layout: Layout::Pip { main: Role::Screen, pip: Role::Camera }, overlay: None },
+        Scene { name: "Face".into(), layout: Layout::Full(Role::Camera), overlay: None },
     ];
     let mixer = Mixer::start(settings, scenes, 0);
     let mut handles = Vec::new();
@@ -82,6 +82,7 @@ pub fn run(secs: u64) -> i32 {
     println!("ffmpeg: {}  encoder: {enc}", ff.display());
     let folder = std::env::temp_dir().join("studio-record-selftest");
     let rec = match Recording::start(RecordRequest {
+        high_quality: false,
         ffmpeg: ff.clone(),
         encoder: enc,
         folder: folder.clone(),

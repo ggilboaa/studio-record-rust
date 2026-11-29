@@ -132,8 +132,12 @@ mod mac {
                     return;
                 };
                 *self.error.lock() = None;
-                let req = NSURLRequest::requestWithURL(&nsurl);
-                self.web.loadRequest(&req);
+                if nsurl.isFileURL() {
+                    self.web.loadFileURL_allowingReadAccessToURL(&nsurl, &nsurl);
+                } else {
+                    let req = NSURLRequest::requestWithURL(&nsurl);
+                    self.web.loadRequest(&req);
+                }
             }
             self.url = u;
         }

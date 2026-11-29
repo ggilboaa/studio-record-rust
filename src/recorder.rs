@@ -185,15 +185,15 @@ pub fn encoder_label(enc: &str) -> &'static str {
     }
 }
 
-fn encoder_args(enc: &str, height: u32) -> Vec<String> {
+fn encoder_args(enc: &str, height: u32, high_quality: bool) -> Vec<String> {
     let mbps = if height >= 1080 { 8 } else { 5 };
-    let b = format!("{mbps}M");
+    let b = format!("{}M", if high_quality { mbps * 2 } else { mbps });
     let v: Vec<&str> = match enc {
         "h264_videotoolbox" => vec!["-c:v", enc, "-b:v", &b, "-realtime", "1", "-allow_sw", "1", "-profile:v", "high"],
         "h264_nvenc" => vec!["-c:v", enc, "-preset", "p4", "-b:v", &b],
         "h264_qsv" | "h264_amf" | "h264_mf" => vec!["-c:v", enc, "-b:v", &b],
-        "libx264" => vec!["-c:v", enc, "-preset", "veryfast", "-crf", "21", "-tune", "stillimage"],
-        _ => vec!["-c:v", "mpeg4", "-q:v", "4"],
+        "libx264" => vec!["-c:v", enc, "-preset", "veryfast", "-crf", if high_quality { "17" } else { "21" }, "-tune", "stillimage"],
+        _ => vec!["-c:v", "mpeg4", "-q:v", if high_quality { "2" } else { "4" }],
     };
     let mut v: Vec<String> = v.into_iter().map(String::from).collect();
     v.extend(["-pix_fmt", "yuv420p", "-g", "60"].map(String::from));
@@ -247,6 +247,7 @@ pub struct Recording {
 
 pub struct RecordRequest {
     pub ffmpeg: PathBuf,
+    pub high_quality: bool,
     pub encoder: String,
     pub folder: PathBuf,
     pub mic: Option<String>,
@@ -281,7 +282,7 @@ impl Recording {
             .collect();
         args.push(format!("{}x{}", req.width, req.height));
         args.extend(["-r".into(), req.fps.to_string(), "-i".into(), "-".into()]);
-        args.extend(encoder_args(&req.encoder, req.height));
+        args.extend(encoder_args(&req.encoder, req.height, req.high_quality));
         args.push(video_tmp.to_string_lossy().into_owned());
 
         let log = std::fs::File::create(&log_path).ok();
@@ -305,7 +306,7 @@ impl Recording {
         let screen_audio = req.screen_audio.as_ref().map(|input| InputTrack::new(input.volume, Arc::new(AtomicBool::new(input.muted))));
         let mut audio = Vec::with_capacity(2);
         if let Some(track) = &microphone {
-            audio.push(recording_audio::microphone(req.mic, mic_tmp, t0, paused.clone(), paused_total.clone(), track.clone()));
+            audio.push(recording_audio::microphone(req.mic, Some(mic_tmp), t0, paused.clone(), paused_total.clone(), track.clone()));
         }
         if let Some((input, track)) = req.screen_audio.zip(screen_audio.as_ref()) {
             audio.push(recording_audio::screen(input.feed, screen_tmp, t0, paused.clone(), paused_total.clone(), track.clone()));

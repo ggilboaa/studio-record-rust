@@ -12,7 +12,7 @@
 
 use super::{CaptureCtx, DeviceInfo, DeviceKind, Permission, SourceState};
 use crate::frame::{FpsMeter, Frame, FrameSlot};
-use crate::recording_audio::{ScreenAudioFeed, ScreenSamples, SCREEN_CHANNELS, SCREEN_RATE};
+use crate::recording_audio::{ScreenAudioFeed, SCREEN_CHANNELS, SCREEN_RATE};
 use objc2::rc::{autoreleasepool, Retained};
 use objc2::runtime::ProtocolObject;
 use objc2::{define_class, msg_send, AllocAnyThread, DefinedClass};
@@ -297,10 +297,9 @@ impl SampleDelegate {
         if stopped.load(Ordering::Relaxed) {
             return;
         }
-        let Some(sender) = feed.sender() else { return };
         let received_at = Instant::now();
         if let Some(interleaved) = copy_screen_audio(sample) {
-            let _ = sender.try_send(ScreenSamples { received_at, interleaved });
+            feed.submit(received_at, interleaved);
         }
     }
 }

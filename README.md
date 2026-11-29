@@ -8,8 +8,13 @@ Teams, Meet or Zoom as a camera.
 ## Download
 
 Get the Apple silicon macOS build on the [Releases page](https://github.com/mbkaufman-ctrl/studio-record/releases).
-Unzip the download, move **Studio Record.app** to Applications, then open it
-and follow **Setup check**. See the release notes for macOS signing details.
+Unzip the download and open **Studio Record.app** directly, or run
+**Install Studio Record.command** when included to copy it into your personal
+Applications folder and set up the BlackHole 2ch virtual microphone. The
+installer uses the official Homebrew cask when Homebrew is available and
+opens the driver's official download page otherwise. Open **Settings →
+Setup check** to check permissions and audio. See the release notes for
+macOS signing details.
 
 The source includes Windows and Linux builds. See [Building](#building)
 for platform scripts.
@@ -60,10 +65,13 @@ and the command palette use that language list.
      camera), or mirror to an AirPlay receiver app and pick that display.
 2. **Scenes.** Press `1`–`6` in the app, or `Ctrl+Option+1–6`
    (`Ctrl+Alt+1–6` on Windows and Linux) from any app while you present:
-   Screen + Face, Face, iPad + Face, Screen, iPad, iPad beside Face.
+   or click a numbered scene in the control panel. Add and edit scenes in
+   Settings, or right-click a scene number to jump to its settings. Each
+   picture-in-picture scene can save its own camera size, position and shape.
 3. **Record.** Press `⌘R` (`Ctrl+R` on Windows and Linux) or *Start recording*.
-   Files go to `Movies/Studio Record` (or `Videos/Studio Record`) as
-   `Lecture <date> at <time>.mp4`. In **Recording audio**, choose your
+   Choose the save folder and quality in Settings → Output. The default is
+   `Movies/Studio Record` (or `Videos/Studio Record`) and files are named
+   `Lecture <date> at <time>.mp4`. The saved notification includes the file size. In **Recording audio**, choose your
    microphone and use its volume and mute controls. On macOS 13 and later,
    turn on **Screen audio** to record sound from the selected display or
    the app that owns the selected window. Both inputs have independent
@@ -73,10 +81,12 @@ and the command palette use that language list.
 4. **Calls.** Turn on *Camera for calls* (`Ctrl+Option+C`, or `Ctrl+Alt+C`
    on Windows and Linux) and pick that camera in Teams/Meet/Zoom. Or open
    the *Output window* and share it as a window.
-5. **Control panel.** A floating, always-on-top panel with Go live, Record,
-   Pause, the numbered scenes, Mic (mute), Video (camera on/off), slide
-   Back/Next and Studio (reopens this window). It keeps working while the
-   main window is minimised.
+5. **Control panel.** The top bar switches scenes, starts recording and
+   controls the live output. Minimize Studio Record to keep the controls
+   in a floating panel. Settings lets you choose buttons, height and
+   floating opacity. The microphone and screen audio have separate
+   mute buttons and meters. Lock the panel while live and double-click
+   the lock to unlock it.
 6. **Links.** Paste a link to your slides in the bar above the preview and
    press Load. The page shows in the *Link* and *Link + Face* scenes.
    *Back* and *Next* (or `←` `→`, a presentation clicker, or `⌃⌥←` `⌃⌥→`

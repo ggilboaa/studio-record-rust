@@ -5,10 +5,10 @@ use crate::link::{self, LinkPage};
 use crate::permissions::{self, Kind as PermKind, Status as PermStatus};
 use crate::capture::{self, CaptureHandle, CaptureOptions, DeviceInfo, DeviceKind, DeviceWatcher, Permission, SourceState};
 use crate::icons::{self, Icon};
-use crate::mixer::{self, Corner, Layout, MixSettings, Mixer, OutputSize, PipShape, PipSize, Role, Scene, Transition};
+use crate::mixer::{self, Layout, MixSettings, Mixer, OutputSize, Overlay, PipShape, Role, Scene, Transition};
 use crate::recorder::{self, RecStatus, RecordRequest, Recording};
-use crate::recording_audio::{InputState, InputTrack, ScreenAudioFeed, ScreenAudioRequest};
-use crate::theme::{self, ThemeChoice, Tokens, R, R_SM, S12, S16, S20, S24, S4, S8};
+use crate::recording_audio::{self, AudioCapture, InputState, InputTrack, ScreenAudioFeed, ScreenAudioRequest};
+use crate::theme::{self, ThemeChoice, Tokens, R, R_SM, S12, S16, S4, S8};
 use crate::vcam::{self, VcamStatus, VirtualCamera};
 use crate::widgets::{self, font, font_medium, font_semibold, mono, HoverTr, Variant};
 use crate::i18n::{self, tr, trf, Lang};
@@ -37,6 +37,10 @@ pub struct Settings {
     pub scenes: Vec<Scene>,
     pub active_scene: usize,
     pub folder: Option<PathBuf>,
+    pub high_quality: bool,
+    pub panel_height: f32,
+    pub panel_opacity: u8,
+    pub panel_buttons: [bool; 9],
     pub theme: ThemeChoice,
     pub vcam_target: Option<String>,
     pub vcam_on_launch: bool,
@@ -54,7 +58,6 @@ pub struct Settings {
     pub record_screen_audio: bool,
     pub screen_audio_volume: u8,
     pub screen_audio_muted: bool,
-    pub panel_on_launch: bool,
     pub bridge_output: Option<String>,
     pub bridge_on: bool,
     pub setup_seen: bool,
@@ -74,6 +77,10 @@ impl Default for Settings {
             scenes: mixer::default_scenes(),
             active_scene: 0,
             folder: None,
+            high_quality: false,
+            panel_height: 56.0,
+            panel_opacity: 100,
+            panel_buttons: [true, true, true, true, true, true, false, false, true],
             theme: ThemeChoice::System,
             vcam_target: None,
             vcam_on_launch: false,
@@ -89,7 +96,6 @@ impl Default for Settings {
             record_screen_audio: false,
             screen_audio_volume: 100,
             screen_audio_muted: false,
-            panel_on_launch: true,
             bridge_output: None,
             bridge_on: false,
             setup_seen: false,
@@ -216,9 +222,17 @@ pub struct StudioApp {
     link_input: String,
     mic_muted: Arc<AtomicBool>,
     screen_audio_feed: ScreenAudioFeed,
+    mic_meter: Option<(Option<String>, AudioCapture, Arc<InputTrack>)>,
     bridge: Option<AudioBridge>,
     outputs: Vec<String>,
     setup_open: bool,
+    reopen_requested: bool,
+    settings_open: bool,
+    edited_scene: usize,
+    panel_locked: bool,
+    floated_from_minimize: bool,
+    #[cfg(not(target_os = "macos"))]
+    folder_input: String,
     perms: HashMap<PermKind, PermStatus>,
     perms_at: Instant,
     perm_note: Option<String>,
@@ -291,7 +305,6 @@ impl StudioApp {
             // minimised or hidden.
             cc.egui_ctx.send_viewport_cmd(egui::ViewportCommand::RequestPaintWhileHidden);
         }
-        let mini = live && s.panel_on_launch;
 
         let mut app = StudioApp {
             s,
@@ -313,7 +326,7 @@ impl StudioApp {
             vcam_targets,
             palette: None,
             output_window: false,
-            mini,
+            mini: false,
             _hotkeys: hotkeys,
             hot_rx,
             toasts: Vec::new(),
@@ -322,9 +335,17 @@ impl StudioApp {
             link_input,
             mic_muted,
             screen_audio_feed: ScreenAudioFeed::default(),
+            mic_meter: None,
             bridge: None,
             outputs,
             setup_open: false,
+            reopen_requested: false,
+            settings_open: false,
+            edited_scene: 0,
+            panel_locked: false,
+            floated_from_minimize: false,
+            #[cfg(not(target_os = "macos"))]
+            folder_input: String::new(),
             perms: HashMap::new(),
             perms_at: Instant::now() - Duration::from_secs(10),
             perm_note: None,
@@ -511,11 +532,7 @@ impl StudioApp {
         if !self.live {
             return 0;
         }
-        let mut n = [PermKind::Camera, PermKind::Microphone, PermKind::Screen].iter().filter(|k| self.perm(**k) != PermStatus::Granted).count();
-        if self.vcam_targets.is_empty() {
-            n += 1;
-        }
-        n
+        [PermKind::Camera, PermKind::Microphone, PermKind::Screen].iter().filter(|k| self.perm(**k) != PermStatus::Granted).count()
     }
 
     // -- link ----------------------------------------------------------------
@@ -628,6 +645,7 @@ impl StudioApp {
         let (w, h) = self.s.mix.size.dims();
         let req = RecordRequest {
             ffmpeg: path,
+            high_quality: self.s.high_quality,
             encoder,
             folder: self.s.folder(),
             mic: self.s.mic.clone(),
@@ -643,6 +661,7 @@ impl StudioApp {
             fps: self.s.mix.fps,
             muted: self.mic_muted.clone(),
         };
+        self.mic_meter = None;
         match Recording::start(req) {
             Ok(rec) => {
                 if self.mixer.hold() {
@@ -698,6 +717,7 @@ impl StudioApp {
             Command::Refresh => {
                 self.watcher.refresh_now();
                 self.mics = recorder::list_microphones();
+                self.mic_meter = None;
                 self.vcam_targets = vcam::list_targets();
                 self.outputs = audio_bridge::list_outputs();
             }
@@ -734,9 +754,16 @@ impl StudioApp {
             }
         }
         if self.live && self.perms_at.elapsed() > Duration::from_millis(1000) {
+            let previous = self.perms.clone();
             self.refresh_perms();
+            if previous != self.perms {
+                self.perm_note = None;
+                self.watcher.refresh_now();
+                self.mics = recorder::list_microphones();
+            }
             self.vcam_targets = vcam::list_targets();
         }
+        self.update_mic_meter();
         if let Some(l) = &mut self.link {
             l.tick();
         }
@@ -746,19 +773,22 @@ impl StudioApp {
             match r.status() {
                 RecStatus::Saved(p) => {
                     let name = p.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+                    let size_mb = std::fs::metadata(&p)
+                        .map(|m| format!("{:.1}", m.len() as f64 / 1_000_000.0))
+                        .unwrap_or_else(|_| "—".into());
                     let audio_issue = [
                         ("Microphone", r.microphone.as_deref()),
                         ("Screen audio", r.screen_audio.as_deref()),
                     ]
                     .into_iter()
                     .filter_map(|(name, input)| {
-                        input.filter(|input| matches!(input.state(), InputState::Error(_))).map(|_| tr(name))
+                        input.filter(|input| !matches!(input.state(), InputState::Receiving)).map(|_| tr(name))
                     })
                     .collect::<Vec<_>>().join(" · ");
                     let text = if audio_issue.is_empty() {
-                        trf("Saved \"{}\"", &[&name])
+                        trf("Saved \"{}\" · {} MB", &[&name, &size_mb])
                     } else {
-                        trf("Saved \"{}\". Check audio from {}.", &[&name, &audio_issue])
+                        trf("Saved \"{}\" · {} MB. Check audio from {}.", &[&name, &size_mb, &audio_issue])
                     };
                     done.push((i, text, Some(p), !audio_issue.is_empty()));
                 }
@@ -780,6 +810,27 @@ impl StudioApp {
         }
         self.toasts.retain(|t| t.born.elapsed() < Duration::from_secs(if t.action.is_some() { 8 } else { 5 }));
         let _ = ctx;
+    }
+
+    fn update_mic_meter(&mut self) {
+        if !self.live || !self.s.record_audio || (!self.s.panel_buttons[3] && !self.setup_open)
+            || self.perm(PermKind::Microphone) != PermStatus::Granted || self.recording.is_some()
+        {
+            self.mic_meter = None;
+            return;
+        }
+        if let Some((device, _, track)) = &self.mic_meter {
+            if *device == self.s.mic {
+                track.set_volume(self.s.mic_volume);
+                return;
+            }
+        }
+        let track = InputTrack::new(self.s.mic_volume, self.mic_muted.clone());
+        let capture = recording_audio::microphone(
+            self.s.mic.clone(), None, Instant::now(), Arc::new(AtomicBool::new(false)),
+            Arc::new(Mutex::new((Duration::ZERO, None))), track.clone(),
+        );
+        self.mic_meter = Some((self.s.mic.clone(), capture, track));
     }
 
     fn update_program_texture(&mut self, ctx: &egui::Context) {
@@ -880,7 +931,20 @@ impl eframe::App for StudioApp {
         self.mixer.stop();
     }
 
-    fn ui(&mut self, ui: &mut Ui, _frame: &mut eframe::Frame) {
+    fn logic(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
+        if let Some(minimized) = ctx.input(|input| input.viewport().minimized) {
+            self.floated_from_minimize = minimized;
+            if minimized {
+                ctx.send_viewport_cmd(egui::ViewportCommand::RequestPaintWhileHidden);
+            }
+        }
+    }
+
+    fn clear_color(&self, _visuals: &egui::Visuals) -> [f32; 4] {
+        [0.0; 4]
+    }
+
+    fn ui(&mut self, ui: &mut Ui, frame: &mut eframe::Frame) {
         let ctx = ui.ctx().clone();
         if let Some(language) = self.s.lang {
             i18n::set(language);
@@ -894,24 +958,21 @@ impl eframe::App for StudioApp {
         self.keyboard(&ctx);
 
         egui::Panel::top("top")
-            .exact_size(52.0)
-            .frame(egui::Frame::new().fill(t.bg_base).inner_margin(egui::Margin::symmetric(16, 0)))
+            .exact_size(self.s.panel_height + 14.0)
+            .frame(egui::Frame::new().fill(t.bg_base).inner_margin(egui::Margin::symmetric(8, 7)))
             .show_separator_line(false)
-            .show(ui, |ui| self.top_bar(ui, &t));
-        egui::Panel::bottom("status")
-            .exact_size(32.0)
-            .frame(egui::Frame::new().fill(t.bg_base).inner_margin(egui::Margin::symmetric(16, 0)))
-            .show_separator_line(false)
-            .show(ui, |ui| self.status_bar(ui, &t));
+            .show(ui, |ui| self.panel_contents(ui, &t, false));
         let side = if i18n::rtl() { egui::Panel::left("side") } else { egui::Panel::right("side") };
         let side_margin = if i18n::rtl() { egui::Margin { left: 16, right: 4, top: 4, bottom: 8 } } else { egui::Margin { left: 4, right: 16, top: 4, bottom: 8 } };
-        side.exact_size(352.0)
-            .resizable(false)
-            .frame(egui::Frame::new().fill(t.bg_base).inner_margin(side_margin))
-            .show_separator_line(false)
-            .show(ui, |ui| {
-                egui::ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| self.sidebar(ui, &t));
-            });
+        if self.settings_open {
+            side.exact_size(352.0)
+                .resizable(false)
+                .frame(egui::Frame::new().fill(t.bg_base).inner_margin(side_margin))
+                .show_separator_line(false)
+                .show(ui, |ui| {
+                    egui::ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| self.sidebar(ui, &t));
+                });
+        }
         egui::CentralPanel::no_frame()
             .frame(egui::Frame::new().inner_margin(egui::Margin { left: 16, right: 16, top: 4, bottom: 8 }))
             .show(ui, |ui| self.stage(ui, &t));
@@ -920,6 +981,18 @@ impl eframe::App for StudioApp {
         self.setup_ui(&ctx, &t);
         self.toasts_ui(&ctx, &t);
         self.extra_windows(&ctx, &t);
+        if self.reopen_requested {
+            self.reopen_requested = false;
+            if let Some(storage) = frame.storage_mut() {
+                self.save(storage);
+                storage.flush();
+            }
+            if permissions::relaunch() {
+                ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+            } else {
+                self.perm_note = Some("Couldn't reopen Studio Record.".into());
+            }
+        }
 
         // Keep the preview moving even while the window is in the background.
         ctx.request_repaint_after(Duration::from_millis(16));
@@ -970,109 +1043,51 @@ impl StudioApp {
         }
     }
 
-    fn top_bar(&mut self, ui: &mut Ui, t: &Tokens) {
-        let ctx = ui.ctx().clone();
+    fn stage(&mut self, ui: &mut Ui, t: &Tokens) {
+        let layout = self.s.scenes.get(self.s.active_scene).map(|scene| scene.layout);
+        let roles = layout.map(|layout| layout.roles()).unwrap_or_default();
         widgets::row(ui, |ui| {
-            // Wordmark: a tally ring + name.
-            let (r, _) = ui.allocate_exact_size(vec2(20.0, 20.0), Sense::hover());
-            let live = self.recording.is_some() || self.vcam.is_some();
-            ui.painter().circle_stroke(r.center(), 7.5, Stroke::new(1.5, if live { t.accent } else { t.text_secondary }));
-            ui.painter().circle_filled(r.center(), 3.5, if live { t.accent } else { t.text_secondary });
-            ui.add_space(2.0);
-            widgets::label(ui, widgets::Txt::new("Studio Record").font(font_semibold(15.0)).color(t.text_primary));
-            ui.add_space(S8);
-            let scene = self.s.scenes.get(self.s.active_scene).map(|s| s.name.clone()).unwrap_or_default();
-            widgets::label(ui, widgets::Txt::new(format!("/  {}", tr(&scene))).font(font(14.0)).color(t.text_tertiary));
-
-            ui.with_layout(widgets::end(Align::Center), |ui| {
-                let dark = t.dark;
-                if widgets::icon_button(ui, t, if dark { Icon::Sun } else { Icon::Moon }, if dark { "Light appearance" } else { "Dark appearance" }, false).clicked() {
-                    self.run(&ctx, Command::ToggleTheme);
-                }
-                if widgets::icon_button(ui, t, Icon::Window, "Output window — share this window in a call", self.output_window).clicked() {
-                    self.output_window = !self.output_window;
-                }
-                let v = if self.mini { Variant::AccentOutline } else { Variant::Ghost };
-                if widgets::button(ui, t, v, Some(Icon::Pin), "Control panel", None, None, 32.0)
-                    .on_hover_tr("A small floating panel to switch scenes, record and go live without this window")
-                    .clicked()
-                {
-                    self.mini = !self.mini;
-                }
-                let issues = self.setup_issues();
-                let label = if issues > 0 { trf("Setup check · {}", &[&issues]) } else { "Setup check".to_string() };
-                let r = widgets::button(ui, t, if self.setup_open { Variant::Outline } else { Variant::Ghost }, Some(if issues > 0 { Icon::Alert } else { Icon::Check }), &label, None, None, 32.0)
-                    .on_hover_tr("Camera, microphone, screen and call-camera permissions in one place");
-                if r.clicked() {
-                    self.setup_open = !self.setup_open;
-                }
-                let cmd = if cfg!(target_os = "macos") { "⌘K" } else { "Ctrl K" };
-                if widgets::button(ui, t, Variant::Ghost, Some(Icon::Command), "Commands", Some(cmd), None, 32.0).clicked() {
-                    self.palette = Some(Palette { query: String::new(), selected: 0, opened: Instant::now() });
-                }
-                ui.add_space(S8);
-                if let Some(rec) = &self.recording {
-                    let el = rec.elapsed().as_secs();
-                    let txt = trf("REC  {}", &[&format!("{:02}:{:02}:{:02}", el / 3600, (el / 60) % 60, el % 60)]);
-                    tally_chip(ui, t, &txt, !rec.is_paused());
-                }
-                if self.mixer.hold() {
-                    tally_chip(ui, t, "PAUSED", false);
-                }
-                if self.s.mic_muted {
-                    tally_chip(ui, t, "MIC MUTED", false);
-                }
-                if let Some(v) = &self.vcam {
-                    if let VcamStatus::On { .. } = v.status() {
-                        tally_chip(ui, t, "CAMERA OUT", false);
+            if widgets::icon_button(ui, t, Icon::Mirror, "Mirror the camera", self.s.mix.mirror_camera).clicked() {
+                self.run(ui.ctx(), Command::Mirror);
+            }
+            if !roles.contains(&Role::Link) || !cfg!(target_os = "macos") {
+                for role in roles.iter().copied() {
+                    let devices = self.devices_for(role);
+                    let current = self.s.device_for(role).clone();
+                    let selected = devices.iter().find(|device| Some(&device.id) == current.as_ref());
+                    let label = selected.map(|device| device.name.as_str()).unwrap_or_else(|| role.label());
+                    let mut choice = None;
+                    egui::ComboBox::from_id_salt(("stage-source", role)).selected_text(label).show_ui(ui, |ui| {
+                        for device in devices {
+                            if ui.selectable_label(Some(&device.id) == current.as_ref(), &device.name).clicked() {
+                                choice = Some(device.id.clone());
+                            }
+                        }
+                    });
+                    if let Some(id) = choice {
+                        *self.s.device_for_mut(role) = Some(id);
                     }
                 }
-            });
+            }
         });
-    }
-
-    fn status_bar(&mut self, ui: &mut Ui, t: &Tokens) {
-        widgets::row(ui, |ui| {
-            let n = self.s.scenes.len();
-            let hint = if cfg!(target_os = "macos") {
-                trf("1–{} scenes  ·  ← → slides  ·  from any app: ⌃⌥1–{} scenes, ⌃⌥← → slides, ⌃⌥P pause, ⌃⌥M mute, ⌃⌥R record", &[&n, &n])
-            } else {
-                trf("1–{} scenes  ·  ← → slides  ·  from any app: Ctrl+Alt+1–{}, Ctrl+Alt+← →, Ctrl+Alt+P pause, Ctrl+Alt+M mute", &[&n, &n])
-            };
-            widgets::label(ui, widgets::Txt::new(hint).font(mono(11.0)).color(t.text_tertiary));
-            ui.with_layout(widgets::end(Align::Center), |ui| {
-                let st = *self.mixer.stats.lock();
-                let (w, h) = self.s.mix.size.dims();
-                widgets::label(ui, widgets::Txt::new(format!("{w}×{h}  ·  {:>2.0} fps  ·  {:>4.1} ms", st.fps, st.render_ms)).font(mono(11.0)).color(t.text_tertiary));
-                if let Engine::Ready { encoder, .. } = &*self.engine.lock() {
-                    widgets::label(ui, widgets::Txt::new(format!("{}   ·", tr(recorder::encoder_label(encoder)))).font(mono(11.0)).color(t.text_tertiary));
-                }
-            });
-        });
-    }
-
-    // -- the stage: program monitor + scenes ---------------------------------
-
-    fn stage(&mut self, ui: &mut Ui, t: &Tokens) {
-        self.link_bar(ui, t);
-        ui.add_space(S12);
+        if roles.contains(&Role::Link) {
+            self.link_bar(ui, t);
+        }
+        ui.add_space(S8);
         let avail = ui.available_size();
-        let scenes_h = 132.0;
-        let mon_h_max = (avail.y - scenes_h - S24).max(200.0);
-        let mon_w = avail.x.min(mon_h_max * 16.0 / 9.0);
-        let mon_h = mon_w * 9.0 / 16.0;
+        let mon_w = avail.x.min(avail.y.max(0.0) * 16.0 / 9.0);
         ui.vertical_centered(|ui| {
-            let (rect, _) = ui.allocate_exact_size(vec2(mon_w, mon_h), Sense::hover());
+            let (rect, _) = ui.allocate_exact_size(vec2(mon_w, mon_w * 9.0 / 16.0), Sense::hover());
             self.monitor(ui, t, rect);
         });
-        ui.add_space(S20);
-        self.scene_strip(ui, t, mon_w);
     }
 
     /// The Link bar: slide Back / Next, the address, Load, page controls.
     fn link_bar(&mut self, ui: &mut Ui, t: &Tokens) {
         let has_link = self.link.as_ref().is_some_and(|l| !l.url.is_empty());
         let h = 36.0;
+        #[cfg(target_os = "macos")]
+        let mut local_file = None;
         widgets::row(ui, |ui| {
             ui.spacing_mut().item_spacing.x = 6.0;
             ui.add_enabled_ui(has_link, |ui| {
@@ -1084,6 +1099,10 @@ impl StudioApp {
                 }
             });
             ui.add_space(6.0);
+            #[cfg(target_os = "macos")]
+            if widgets::icon_button(ui, t, Icon::Folder, "Open a local file", false).clicked() {
+                local_file = choose_local_url(false).and_then(|url| url.absoluteString()).map(|url| url.to_string());
+            }
             let right_w = 84.0 + 6.0 + 32.0 * 4.0 + 6.0 * 4.0;
             let field_w = (ui.available_width() - right_w).max(160.0);
             let (frect, _) = ui.allocate_exact_size(vec2(field_w, h), Sense::hover());
@@ -1148,12 +1167,16 @@ impl StudioApp {
                 }
             });
         });
+        #[cfg(target_os = "macos")]
+        if let Some(url) = local_file {
+            self.load_link(&url);
+        }
     }
 
     fn monitor(&mut self, ui: &mut Ui, t: &Tokens, rect: Rect) {
         let p = ui.painter().clone();
         let recording = self.recording.is_some();
-        let radius = CornerRadius::same(R);
+        let radius = CornerRadius::same(theme::R_LG);
         p.rect_filled(rect, radius, t.monitor_bg);
         if let Some(tex) = &self.program_tex {
             p.add(egui::Shape::Rect(
@@ -1162,9 +1185,10 @@ impl StudioApp {
         }
 
         // Explain empty slots right where they appear.
-        let layout = self.s.scenes.get(self.s.active_scene).map(|s| s.layout).unwrap_or(Layout::Full(Role::Camera));
+        let scene = self.s.scenes.get(self.s.active_scene);
+        let layout = scene.map_or(Layout::Full(Role::Camera), |scene| scene.layout);
         let any_live = layout.roles().iter().any(|r| self.role_live(*r));
-        for (role, b, round) in mixer::layout_boxes(layout, &self.s.mix) {
+        for (role, b, round) in mixer::layout_boxes(layout, scene.and_then(|scene| scene.overlay), &self.s.mix) {
             if self.role_live(role) {
                 continue;
             }
@@ -1196,18 +1220,25 @@ impl StudioApp {
             }
         }
 
-        // Overlays: what is on air.
-        let name = self.s.scenes.get(self.s.active_scene).map(|s| s.name.as_str()).unwrap_or("");
-        let chip = trf("PROGRAM  ·  {}", &[&tr(name).to_uppercase()]);
-        let g = widgets::text_galley(&p, &chip, widgets::mono_medium(11.0), Color32::from_white_alpha(220));
-        let csize = g.size() + vec2(16.0, 10.0);
-        let cr = if i18n::rtl() {
-            Rect::from_min_size(pos2(rect.right() - 12.0 - csize.x, rect.top() + 12.0), csize)
+        let status = if self.mixer.hold() {
+            Some("Paused")
+        } else if recording {
+            Some("Record")
+        } else if self.vcam.as_ref().is_some_and(|vcam| matches!(vcam.status(), VcamStatus::On { .. })) {
+            Some("Live")
         } else {
-            Rect::from_min_size(rect.min + vec2(12.0, 12.0), csize)
+            None
         };
-        p.rect_filled(cr, CornerRadius::same(R_SM), Color32::from_black_alpha(140));
-        p.galley(cr.min + vec2(8.0, 5.0), g, Color32::WHITE);
+        if let Some(status) = status {
+            let g = widgets::text_galley(&p, &tr(status), font_medium(12.0), t.accent);
+            let size = g.size() + vec2(36.0, 10.0);
+            let left = if i18n::rtl() { rect.right() - size.x - 12.0 } else { rect.left() + 12.0 };
+            let badge = Rect::from_min_size(pos2(left, rect.top() + 12.0), size);
+            p.rect(badge, CornerRadius::same(R_SM), t.bg_surface,
+                Stroke::new(1.0, t.accent.gamma_multiply(0.5)), StrokeKind::Inside);
+            p.circle_stroke(badge.left_center() + vec2(12.0, 0.0), 4.0, Stroke::new(1.5, t.accent));
+            p.galley(badge.min + vec2(24.0, 5.0), g, t.accent);
+        }
 
         // Tally frame.
         let border = if recording { Stroke::new(2.0, t.accent) } else { Stroke::new(1.0, t.border_subtle) };
@@ -1292,76 +1323,16 @@ impl StudioApp {
         }
     }
 
-    fn scene_strip(&mut self, ui: &mut Ui, t: &Tokens, width: f32) {
-        let n = self.s.scenes.len().max(1);
-        let gap = S12;
-        let left = (ui.available_width() - width) / 2.0;
-        let card_w = ((width - gap * (n as f32 - 1.0)) / n as f32).floor();
-        let card_h = 112.0;
-        let (strip, _) = ui.allocate_exact_size(vec2(ui.available_width(), card_h), Sense::hover());
-        let x0 = strip.left() + left.max(0.0);
-        {
-            for i in 0..n {
-                let rect = Rect::from_min_size(pos2(x0 + i as f32 * (card_w + gap), strip.top()), vec2(card_w, card_h));
-                let resp = ui.interact(rect, ui.scope_id().with(("scene-card", i)), Sense::click());
-                let active = i == self.s.active_scene;
-                let hovered = resp.hovered();
-                let p = ui.painter();
-                let k = ui.ctx().animate_bool_with_time(resp.id.with("act"), active, 0.18);
-                p.rect(
-                    rect,
-                    CornerRadius::same(R),
-                    if hovered && !active { t.bg_elevated } else { t.bg_surface },
-                    Stroke::new(1.0 + k * 0.5, if active { t.accent } else if hovered { t.border_default } else { t.border_subtle }),
-                    StrokeKind::Inside,
-                );
-                // Schematic thumbnail.
-                let th = Rect::from_min_size(rect.min + vec2(12.0, 12.0), vec2(card_w - 24.0, ((card_w - 24.0) * 9.0 / 16.0).min(card_h - 52.0)));
-                let th = Rect::from_center_size(pos2(rect.center().x, th.center().y), vec2(th.height() * 16.0 / 9.0, th.height()));
-                p.rect_filled(th, CornerRadius::same(R_SM), t.bg_inset);
-                let scene = &self.s.scenes[i];
-                for (role, b, round) in mixer::layout_boxes(scene.layout, &self.s.mix) {
-                    let r = Rect::from_min_size(th.min + vec2(b[0] * th.width(), b[1] * th.height()), vec2(b[2] * th.width(), b[3] * th.height()));
-                    let full = b[2] > 0.9;
-                    let r = if full { r } else { r.shrink(0.5) };
-                    let fill = match role {
-                        Role::Camera => if active { t.accent_soft } else { t.hover_tint },
-                        _ => Color32::TRANSPARENT,
-                    };
-                    let rr = if round { CornerRadius::same(255) } else { CornerRadius::same(if full { R_SM } else { 3 }) };
-                    if !full || role == Role::Camera {
-                        p.rect(r, rr, fill, Stroke::new(1.0, if active { t.accent.gamma_multiply(0.6) } else { t.border_default }), StrokeKind::Inside);
-                    }
-                    let ic = match role {
-                        Role::Camera => Icon::Camera,
-                        Role::Screen => Icon::Screen,
-                        Role::Tablet => Icon::Tablet,
-                Role::Link => Icon::Link,
-                    };
-                    let s = (r.height() * 0.42).clamp(10.0, 18.0);
-                    icons::paint(p, Rect::from_center_size(r.center(), vec2(s, s)), ic, if active { t.accent } else { t.text_tertiary });
-                }
-                // Name + key.
-                let ty = rect.bottom() - 20.0;
-                let name_c = if active { t.text_primary } else { t.text_secondary };
-                if i18n::rtl() {
-                    widgets::paint_text(p, pos2(rect.right() - 12.0, ty), Align2::RIGHT_CENTER, &tr(&scene.name), font_medium(13.0), name_c);
-                    widgets::keycap(p, t, pos2(rect.left() + 10.0, ty), &(i + 1).to_string(), Align2::LEFT_CENTER);
-                } else {
-                    widgets::paint_text(p, pos2(rect.left() + 12.0, ty), Align2::LEFT_CENTER, &tr(&scene.name), font_medium(13.0), name_c);
-                    widgets::keycap(p, t, pos2(rect.right() - 10.0, ty), &(i + 1).to_string(), Align2::RIGHT_CENTER);
-                }
-                if resp.on_hover_cursor(egui::CursorIcon::PointingHand).clicked() {
-                    self.switch_scene(i);
-                }
-            }
-        }
-    }
-
     // -- sidebar ---------------------------------------------------------------
 
     fn sidebar(&mut self, ui: &mut Ui, t: &Tokens) {
         ui.spacing_mut().item_spacing.y = S8;
+        let issues = self.setup_issues();
+        let label = if issues == 0 { "Setup check".into() } else { trf("Setup check · {}", &[&issues]) };
+        if widgets::button(ui, t, Variant::Outline, Some(Icon::Check), &label, None, None, 32.0).clicked() {
+            self.setup_open = true;
+        }
+        self.scene_settings(ui, t);
         widgets::caption(ui, t, "Sources");
         for role in Role::DEVICES {
             self.source_card(ui, t, role);
@@ -1470,7 +1441,7 @@ impl StudioApp {
                 self.setup_open = false;
             }
         });
-        let width = 600.0;
+        let width = 650.0_f32.min(screen.width() - 24.0);
         let mut close = false;
         egui::Area::new(egui::Id::unique("setup"))
             .order(egui::Order::Foreground)
@@ -1484,6 +1455,7 @@ impl StudioApp {
                     .inner_margin(egui::Margin::same(24))
                     .show(ui, |ui| {
                         ui.set_width(width - 48.0);
+                        egui::ScrollArea::vertical().max_height((screen.height() - 120.0).max(180.0)).show(ui, |ui| {
                         widgets::row(ui, |ui| {
                             widgets::col(ui, |ui| {
                                 ui.spacing_mut().item_spacing.y = 2.0;
@@ -1541,10 +1513,22 @@ impl StudioApp {
                         }
                         self.vcam_row(ui, t);
                         self.bridge_row(ui, t);
+                        ui.add_space(S8);
+                        let mic_ready = self.recording.as_ref().and_then(|recording| recording.microphone.as_ref())
+                            .or_else(|| self.mic_meter.as_ref().map(|(_, _, track)| track))
+                            .is_some_and(|track| matches!(track.state(), InputState::Receiving));
+                        let screen_ready = self.screen_audio_feed.level() > 0.001;
+                        widgets::label(ui, widgets::Txt::new(if mic_ready { "Microphone input is active" } else { "Waiting for microphone input" }).font(font(12.0)));
+                        widgets::label(ui, widgets::Txt::new(if screen_ready { "Screen audio detected" } else { "Play audio from the selected screen or app to check the signal" }).font(font(12.0)));
+                        let recording = self.recording.is_some();
+                        if ui.button(widgets::Txt::new(if recording { "Stop recording" } else { "Start recording" })).clicked() {
+                            self.toggle_record();
+                        }
                         if let Some(n) = &self.perm_note {
                             ui.add_space(S8);
                             widgets::label(ui, widgets::Txt::new(n).font(font(12.0)).color(t.text_tertiary));
                         }
+                        });
                     });
             });
         if close || (!popup_was_open && ctx.input(|i| i.key_pressed(egui::Key::Escape))) {
@@ -1667,7 +1651,7 @@ impl StudioApp {
                 }
             },
             Some(3) => permissions::open_settings(k),
-            Some(4) => permissions::relaunch(),
+            Some(4) => self.reopen_requested = true,
             _ => {}
         }
         if action.is_some() {
@@ -1735,7 +1719,7 @@ impl StudioApp {
         }
     }
 
-    fn source_card(&mut self, ui: &mut Ui, t: &Tokens, role: Role) {
+    fn devices_for(&self, role: Role) -> Vec<DeviceInfo> {
         let candidates: Vec<DeviceInfo> = self
             .devices
             .iter()
@@ -1760,6 +1744,11 @@ impl StudioApp {
                 DeviceKind::Window => 3,
             });
         }
+        candidates
+    }
+
+    fn source_card(&mut self, ui: &mut Ui, t: &Tokens, role: Role) {
+        let candidates = self.devices_for(role);
         let current = self.s.device_for(role).clone();
         let current_dev = current.as_ref().and_then(|id| self.device(id)).cloned();
         let state = self.sources.get(&role).map(|h| h.state());
@@ -1793,10 +1782,6 @@ impl StudioApp {
                         let mut on = self.s.camera_on;
                         if widgets::switch(ui, t, &mut on).on_hover_tr("Video on / off (the camera light goes out)").changed() {
                             self.toggle_camera();
-                        }
-                        if widgets::icon_button(ui, t, Icon::Mirror, "Mirror the camera", self.s.mix.mirror_camera).clicked() {
-                            self.s.mix.mirror_camera = !self.s.mix.mirror_camera;
-                            self.push_mix_settings();
                         }
                     });
                 }
@@ -1980,10 +1965,7 @@ impl StudioApp {
                 ui, t, if muted { Variant::AccentOutline } else { Variant::Ghost }, None,
                 if muted { "Unmute screen audio" } else { "Mute screen audio" }, None, Some(full), 32.0,
             ).clicked() {
-                self.s.screen_audio_muted = !muted;
-                if let Some(track) = self.recording.as_ref().and_then(|rec| rec.screen_audio.as_ref()) {
-                    track.set_muted(!muted);
-                }
+                self.toggle_screen_mute();
             }
         } else {
             widgets::label(ui, widgets::Txt::new("Include sound from the selected screen or window’s app.").font(font(12.0)).color(t.text_tertiary));
@@ -2227,72 +2209,116 @@ impl StudioApp {
                     widgets::label(ui, widgets::Txt::new(format!("{parent} / {short}")).font(mono(12.0)).color(t.text_primary)).on_hover_tr(f.display().to_string());
                 });
             });
+            ui.checkbox(&mut self.s.high_quality, tr("High-quality recording"));
+            #[cfg(target_os = "macos")]
+            if ui.button(tr("Choose recordings folder")).clicked() {
+                if let Some(folder) = choose_recordings_folder() {
+                    self.s.folder = Some(folder);
+                }
+            }
+            #[cfg(not(target_os = "macos"))]
+            {
+                ui.text_edit_singleline(&mut self.folder_input);
+                if ui.button(tr("Choose recordings folder")).clicked() {
+                    let path = PathBuf::from(self.folder_input.trim());
+                    if path.is_absolute() {
+                        self.s.folder = Some(path);
+                    }
+                }
+            }
+            if self.s.folder.is_some() && ui.button(tr("Use default folder")).clicked() {
+                self.s.folder = None;
+            }
+
         });
     }
 
     fn look_card(&mut self, ui: &mut Ui, t: &Tokens) {
         widgets::card(ui, t, |ui| {
-            let w = ui.available_width();
-            let label_w = 92.0;
-            let ctl = w - label_w - ui.spacing().item_spacing.x;
-            let mut changed = false;
-            let row = |ui: &mut Ui, name: &str| {
-                let (r, _) = ui.allocate_exact_size(vec2(label_w, 28.0), Sense::hover());
-                if i18n::rtl() {
-                    widgets::paint_text(ui.painter(), r.right_center(), Align2::RIGHT_CENTER, &tr(name), font(13.0), t.text_secondary);
-                } else {
-                    ui.painter().text(r.left_center(), Align2::LEFT_CENTER, name, font(13.0), t.text_secondary);
-                }
-            };
-            widgets::row(ui, |ui| {
-                row(ui, "Face corner");
-                // Corners are physical places: keep ↖ ↗ ↙ ↘ in that order in
-                // both languages (the segmented control mirrors in Hebrew).
-                let mut corners = vec![Corner::TopLeft, Corner::TopRight, Corner::BottomLeft, Corner::BottomRight];
-                let mut glyphs = vec!["↖", "↗", "↙", "↘"];
-                if i18n::rtl() {
-                    corners.reverse();
-                    glyphs.reverse();
-                }
-                let sel = corners.iter().position(|c| *c == self.s.mix.pip_corner).unwrap_or(3);
-                if let Some(i) = widgets::segmented(ui, t, "corner", &glyphs, sel, ctl) {
-                    self.s.mix.pip_corner = corners[i];
-                    changed = true;
-                }
+            self.lang_picker(ui, ui.available_width(), "lang-settings");
+            ui.add(egui::Slider::new(&mut self.s.panel_height, 42.0..=76.0).text(tr("Panel height")));
+            ui.add(egui::Slider::new(&mut self.s.panel_opacity, 30..=100).suffix("%").text(tr("Panel opacity")));
+            for (visible, label) in self.s.panel_buttons.iter_mut().zip(PANEL_BUTTONS) {
+                ui.checkbox(visible, tr(label));
+            }
+            let previous = self.s.mix.transition;
+            ui.horizontal(|ui| {
+                ui.selectable_value(&mut self.s.mix.transition, Transition::Cut, tr("Cut"));
+                ui.selectable_value(&mut self.s.mix.transition, Transition::Fade, tr("Quick fade"));
             });
-            widgets::row(ui, |ui| {
-                row(ui, "Face size");
-                let sizes = [PipSize::Small, PipSize::Medium, PipSize::Large];
-                let sel = sizes.iter().position(|c| *c == self.s.mix.pip_size).unwrap_or(1);
-                if let Some(i) = widgets::segmented(ui, t, "size", &["S", "M", "L"], sel, ctl) {
-                    self.s.mix.pip_size = sizes[i];
-                    changed = true;
-                }
-            });
-            widgets::row(ui, |ui| {
-                row(ui, "Face shape");
-                let sel = if self.s.mix.pip_shape == PipShape::Rounded { 0 } else { 1 };
-                if let Some(i) = widgets::segmented(ui, t, "shape", &["Rounded", "Circle"], sel, ctl) {
-                    self.s.mix.pip_shape = if i == 0 { PipShape::Rounded } else { PipShape::Circle };
-                    changed = true;
-                }
-            });
-            widgets::row(ui, |ui| {
-                row(ui, "Switch");
-                let sel = if self.s.mix.transition == Transition::Cut { 0 } else { 1 };
-                if let Some(i) = widgets::segmented(ui, t, "transition", &["Cut", "Quick fade"], sel, ctl) {
-                    self.s.mix.transition = if i == 0 { Transition::Cut } else { Transition::Fade };
-                    changed = true;
-                }
-            });
-            widgets::row(ui, |ui| {
-                row(ui, "Language");
-                self.lang_picker(ui, ctl, "lang-settings");
-            });
-            if changed {
+            if previous != self.s.mix.transition {
                 self.push_mix_settings();
             }
         });
+    }
+
+    fn scene_settings(&mut self, ui: &mut Ui, t: &Tokens) {
+        widgets::caption(ui, t, "Scenes");
+        if self.s.scenes.is_empty() {
+            return;
+        }
+        self.edited_scene = self.edited_scene.min(self.s.scenes.len() - 1);
+        egui::ComboBox::from_id_salt("edit-scene").selected_text(tr(&self.s.scenes[self.edited_scene].name)).show_ui(ui, |ui| {
+            for (index, scene) in self.s.scenes.iter().enumerate() {
+                ui.selectable_value(&mut self.edited_scene, index, format!("{} · {}", index + 1, tr(&scene.name)));
+            }
+        });
+        let scene = &mut self.s.scenes[self.edited_scene];
+        let name = ui.text_edit_singleline(&mut scene.name).changed();
+        let mut layout = scene.layout;
+        let choices = [
+            ("Face", Layout::Full(Role::Camera)),
+            ("Screen", Layout::Full(Role::Screen)),
+            ("Link", Layout::Full(Role::Link)),
+            ("iPad", Layout::Full(Role::Tablet)),
+            ("Screen + Face", Layout::Pip { main: Role::Screen, pip: Role::Camera }),
+            ("Link + Face", Layout::Pip { main: Role::Link, pip: Role::Camera }),
+            ("iPad + Face", Layout::Pip { main: Role::Tablet, pip: Role::Camera }),
+            ("iPad beside Face", Layout::Split { left: Role::Tablet, right: Role::Camera }),
+        ];
+        egui::ComboBox::from_id_salt("scene-layout")
+            .selected_text(tr(choices.iter().find(|(_, value)| *value == layout).map_or("Scene", |(label, _)| *label)))
+            .show_ui(ui, |ui| {
+                for (label, value) in choices {
+                    ui.selectable_value(&mut layout, value, tr(label));
+                }
+            });
+        let mut changed = name || layout != scene.layout;
+        scene.layout = layout;
+        if matches!(layout, Layout::Pip { pip: Role::Camera, .. }) {
+            let mut overlay = scene.overlay.unwrap_or_else(|| Overlay::from_settings(&self.s.mix));
+            let mut overlay_changed = ui.add(egui::Slider::new(&mut overlay.x, 0.0..=1.0).text(tr("Horizontal position"))).changed();
+            overlay_changed |= ui.add(egui::Slider::new(&mut overlay.y, 0.0..=1.0).text(tr("Vertical position"))).changed();
+            overlay_changed |= ui.add(egui::Slider::new(&mut overlay.width, 0.05..=1.0).text(tr("Face size"))).changed();
+            overlay_changed |= ui.horizontal(|ui| {
+                ui.selectable_value(&mut overlay.shape, PipShape::Rounded, tr("Rounded")).changed()
+                    | ui.selectable_value(&mut overlay.shape, PipShape::Circle, tr("Circle")).changed()
+            }).inner;
+            if overlay_changed {
+                scene.overlay = Some(overlay);
+                changed = true;
+            }
+        }
+        if ui.add_enabled(self.s.scenes.len() < 9, egui::Button::new(tr("Add scene"))).clicked() {
+            self.s.scenes.push(Scene { name: "Scene".into(), layout: Layout::Full(Role::Camera), overlay: None });
+            self.edited_scene = self.s.scenes.len() - 1;
+            changed = true;
+        }
+        let mut mixer = self.mixer.state.lock();
+        if ui.add_enabled(self.s.scenes.len() > 1, egui::Button::new(tr("Remove scene"))).clicked() {
+            self.s.scenes.remove(self.edited_scene);
+            if mixer.active > self.edited_scene {
+                mixer.active -= 1;
+            }
+            mixer.active = mixer.active.min(self.s.scenes.len() - 1);
+            mixer.from = None;
+            self.s.active_scene = mixer.active;
+            self.edited_scene = self.edited_scene.min(self.s.scenes.len() - 1);
+            changed = true;
+        }
+        if changed {
+            mixer.scenes.clone_from(&self.s.scenes);
+        }
     }
 
     // -- overlays --------------------------------------------------------------
@@ -2462,7 +2488,7 @@ impl StudioApp {
                 self.output_window = false;
             }
         }
-        if self.mini {
+        if self.mini || self.floated_from_minimize {
             self.control_panel(ctx, t);
         }
     }
@@ -2471,132 +2497,151 @@ impl StudioApp {
     /// without the studio window. Always on top; works while the main
     /// window is minimised.
     fn control_panel(&mut self, ctx: &egui::Context, t: &Tokens) {
-        #[derive(Clone, Copy)]
-        enum A {
-            Scene(usize),
-            Live,
-            Rec,
-            Hold,
-            Mute,
-            Video,
-            Prev,
-            Next,
-            Studio,
-        }
-        let mut act: Option<A> = None;
-        let mut close = false;
-        let names: Vec<String> = self.s.scenes.iter().map(|s| s.name.clone()).collect();
-        let active = self.s.active_scene;
-        let rec = self.recording.as_ref().map(|r| (r.elapsed().as_secs(), r.is_paused()));
-        let live = self.vcam.as_ref().map(|v| matches!(v.status(), VcamStatus::On { .. }));
-        let hold = self.mixer.hold();
-        let muted = self.s.mic_muted;
-        let cam_on = self.s.camera_on;
-        let has_link = self.link.as_ref().is_some_and(|l| !l.url.is_empty());
-        let tile = vec2(58.0, 58.0);
-        let stile = vec2(50.0, 58.0);
-        let gap = 6.0;
-        let sep = 14.0;
-        let width = 16.0 * 2.0 + tile.x * 8.0 + stile.x * names.len() as f32 + gap * (8.0 + names.len() as f32) + sep * 3.0;
+        let width = (self.s.scenes.len() as f32 * 69.0
+            + self.s.panel_buttons.iter().filter(|on| **on).count() as f32 * 62.0 + 94.0).max(280.0);
+        let height = self.s.panel_height + 14.0;
         ctx.show_viewport_immediate(
             egui::ViewportId::from_hash_of("control-panel"),
             egui::ViewportBuilder::default()
                 .with_title(tr("Studio Record — Control panel"))
-                .with_inner_size([width, 58.0 + 28.0])
+                .with_inner_size([width, height])
+                .with_transparent(true)
                 .with_resizable(false)
                 .with_minimize_button(false)
                 .with_maximize_button(false)
                 .with_always_on_top(),
             |ui, _| {
                 egui::CentralPanel::no_frame()
-                    .frame(egui::Frame::new().fill(t.bg_base).inner_margin(egui::Margin::symmetric(16, 14)))
-                    .show(ui, |ui| {
-                        widgets::row(ui, |ui| {
-                            ui.spacing_mut().item_spacing.x = gap;
-                            let live_cap = match live {
-                                Some(true) => "Live",
-                                Some(false) => "Connecting",
-                                None => "Go live",
-                            };
-                            if widgets::tile(ui, t, tile, Some(Icon::Live), None, live_cap, live.is_some(), false)
-                                .on_hover_tr("Camera for calls — Meet, Zoom and Teams see this picture")
-                                .clicked()
-                            {
-                                act = Some(A::Live);
-                            }
-                            let (rc, ri) = match rec {
-                                Some((s, _)) => (format!("{:02}:{:02}", s / 60, s % 60), Icon::Stop),
-                                None => ("Record".to_string(), Icon::Record),
-                            };
-                            if widgets::tile(ui, t, tile, Some(ri), None, &rc, rec.is_some(), false).on_hover_tr("Start / stop recording").clicked() {
-                                act = Some(A::Rec);
-                            }
-                            if widgets::tile(ui, t, tile, Some(Icon::Pause), None, if hold { "Paused" } else { "Pause" }, hold, false)
-                                .on_hover_tr("Pause: calls see a still picture and the recording pauses")
-                                .clicked()
-                            {
-                                act = Some(A::Hold);
-                            }
-                            ui.add_space(sep - gap);
-                            for (i, n) in names.iter().enumerate() {
-                                let nt = tr(n);
-                                let short: String = nt.split(" + ").next().unwrap_or(&nt).chars().take(7).collect();
-                                let num = (i + 1).to_string();
-                                if widgets::tile(ui, t, stile, None, Some(&num), &short, i == active, false).on_hover_tr(n).clicked() {
-                                    act = Some(A::Scene(i));
-                                }
-                            }
-                            ui.add_space(sep - gap);
-                            if widgets::tile(ui, t, tile, Some(if muted { Icon::MicOff } else { Icon::Mic }), None, if muted { "Muted" } else { "Mic" }, false, muted)
-                                .on_hover_tr("Mute / unmute your microphone")
-                                .clicked()
-                            {
-                                act = Some(A::Mute);
-                            }
-                            if widgets::tile(ui, t, tile, Some(if cam_on { Icon::Camera } else { Icon::CameraOff }), None, if cam_on { "Video" } else { "Video off" }, false, !cam_on)
-                                .on_hover_tr("Turn your camera on / off")
-                                .clicked()
-                            {
-                                act = Some(A::Video);
-                            }
-                            ui.add_space(sep - gap);
-                            ui.add_enabled_ui(has_link, |ui| {
-                                if widgets::tile(ui, t, tile, Some(Icon::Back), None, "Back", false, false).on_hover_tr("Previous slide").clicked() {
-                                    act = Some(A::Prev);
-                                }
-                                if widgets::tile(ui, t, tile, Some(Icon::Forward), None, "Next", false, false).on_hover_tr("Next slide").clicked() {
-                                    act = Some(A::Next);
-                                }
-                            });
-                            if widgets::tile(ui, t, tile, Some(Icon::Window), None, "Studio", false, false).on_hover_tr("Open the studio window").clicked() {
-                                act = Some(A::Studio);
-                            }
-                        });
-                    });
+                    .frame(egui::Frame::new().fill(t.bg_base.gamma_multiply(self.s.panel_opacity as f32 / 100.0))
+                        .inner_margin(egui::Margin::symmetric(8, 7)))
+                    .show(ui, |ui| self.panel_contents(ui, t, true));
                 if ui.ctx().input(|i| i.viewport().close_requested()) {
-                    close = true;
+                    self.restore_studio(ctx);
                 }
             },
         );
-        match act {
-            Some(A::Scene(i)) => self.switch_scene(i),
-            Some(A::Live) => self.toggle_vcam(),
-            Some(A::Rec) => self.toggle_record(),
-            Some(A::Hold) => self.toggle_hold(),
-            Some(A::Mute) => self.toggle_mute(),
-            Some(A::Video) => self.toggle_camera(),
-            Some(A::Prev) => self.slide(false),
-            Some(A::Next) => self.slide(true),
-            Some(A::Studio) => {
-                ctx.send_viewport_cmd_to(egui::ViewportId::ROOT, egui::ViewportCommand::Minimized(false));
-                ctx.send_viewport_cmd_to(egui::ViewportId::ROOT, egui::ViewportCommand::Visible(true));
-                ctx.send_viewport_cmd_to(egui::ViewportId::ROOT, egui::ViewportCommand::Focus);
-            }
-            None => {}
-        }
-        if close {
-            self.mini = false;
-            self.s.panel_on_launch = false;
+    }
+
+    fn restore_studio(&mut self, ctx: &egui::Context) {
+        self.mini = false;
+        self.floated_from_minimize = false;
+        ctx.send_viewport_cmd_to(egui::ViewportId::ROOT, egui::ViewportCommand::Minimized(false));
+        ctx.send_viewport_cmd_to(egui::ViewportId::ROOT, egui::ViewportCommand::Visible(true));
+        ctx.send_viewport_cmd_to(egui::ViewportId::ROOT, egui::ViewportCommand::Focus);
+    }
+
+    fn panel_contents(&mut self, ui: &mut Ui, t: &Tokens, floating: bool) {
+        let locked = self.panel_locked;
+        let height = self.s.panel_height;
+        let root = ui.ctx().clone();
+        egui::ScrollArea::horizontal().scroll_bar_visibility(egui::scroll_area::ScrollBarVisibility::AlwaysHidden)
+            .show(ui, |ui| widgets::row(ui, |ui| {
+                ui.spacing_mut().item_spacing.x = 6.0;
+                let lock = ui.button(widgets::Txt::new(if locked { "Locked" } else { "Lock" }));
+                if (!locked && lock.clicked()) || (locked && lock.double_clicked()) {
+                    self.panel_locked = !locked;
+                }
+                lock.on_hover_tr("Double-click to unlock the panel");
+                ui.add_enabled_ui(!locked, |ui| {
+                    widgets::row(ui, |ui| {
+                        let rec = self.recording.as_ref();
+                        let elapsed = rec.map(|r| r.elapsed().as_secs());
+                        let record_text = elapsed.map(|s| format!("{:02}:{:02}", s / 60, s % 60)).unwrap_or_else(|| "Record".into());
+                        let mic_level = rec.and_then(|r| r.microphone.as_ref()).or_else(|| self.mic_meter.as_ref().map(|(_, _, track)| track))
+                            .map_or(0.0, |track| track.level());
+                        let screen_level = rec.and_then(|r| r.screen_audio.as_ref()).map_or_else(
+                            || if self.s.record_screen_audio { self.screen_audio_feed.level() * self.s.screen_audio_volume as f32 / 100.0 } else { 0.0 },
+                            |track| track.level(),
+                        );
+                        let hold = self.mixer.hold();
+                        let mic = self.s.mic_muted;
+                        let screen = self.s.screen_audio_muted;
+                        let video = self.s.camera_on;
+                        let actions = [
+                            (Icon::Live, if self.vcam.is_some() { "Live" } else { "Go live" }, self.vcam.is_some(), false),
+                            (if elapsed.is_some() { Icon::Stop } else { Icon::Record }, record_text.as_str(), elapsed.is_some(), false),
+                            (Icon::Pause, if hold { "Paused" } else { "Pause" }, hold, false),
+                            (if mic { Icon::MicOff } else { Icon::Mic }, if mic { "Muted" } else { "Mic" }, false, mic),
+                            (Icon::Screen, "Screen audio", false, screen),
+                            (if video { Icon::Camera } else { Icon::CameraOff }, "Video", false, !video),
+                            (Icon::Back, "Back", false, false),
+                            (Icon::Forward, "Next", false, false),
+                            (Icon::Window, "Output", self.output_window, false),
+                        ];
+                        let mut selected = None;
+                        for index in 0..=actions.len() {
+                            if index == 3 {
+                                for scene in 0..self.s.scenes.len() {
+                                    let name = &self.s.scenes[scene].name;
+                                    let short: String = tr(name).chars().take(10).collect();
+                                    let tile = widgets::tile(ui, t, vec2(63.0, height), None, Some(&(scene + 1).to_string()), &short, self.s.active_scene == scene, false);
+                                    if tile.clicked() {
+                                        selected = Some(scene);
+                                    }
+                                    tile.context_menu(|ui| {
+                                        if ui.button(tr("Scene settings")).clicked() {
+                                            self.edited_scene = scene;
+                                            self.settings_open = true;
+                                            if floating {
+                                                self.restore_studio(&root);
+                                            }
+                                            ui.close();
+                                        }
+                                    });
+                                }
+                            }
+                            let Some(&(icon, label, active, warning)) = actions.get(index) else { break };
+                            if !self.s.panel_buttons[index] { continue; }
+                            let tile = widgets::tile(ui, t, vec2(56.0, height), Some(icon), None, label, active, warning);
+                            if index == 3 || index == 4 {
+                                let level = if hold || warning { 0.0 } else if index == 3 { mic_level } else { screen_level };
+                                let pos = tile.rect.left_bottom() + vec2(7.0, -5.0);
+                                let width = tile.rect.width() - 14.0;
+                                let fill = ((20.0 * level.max(1e-5).log10() + 60.0) / 60.0).clamp(0.0, 1.0);
+                                ui.painter().rect_filled(Rect::from_min_size(pos, vec2(width, 2.0)), 1, t.border_default);
+                                ui.painter().rect_filled(Rect::from_min_size(pos, vec2(width * fill, 2.0)), 1, t.success);
+                            }
+                            if tile.clicked() {
+                                match index {
+                                    0 => self.toggle_vcam(),
+                                    1 => self.toggle_record(),
+                                    2 => self.toggle_hold(),
+                                    3 => self.toggle_mute(),
+                                    4 => self.toggle_screen_mute(),
+                                    5 => self.toggle_camera(),
+                                    6 => self.slide(false),
+                                    7 => self.slide(true),
+                                    8 => self.output_window = !self.output_window,
+                                    _ => unreachable!(),
+                                }
+                            }
+                        }
+                        if let Some(index) = selected {
+                            self.switch_scene(index);
+                        }
+                        if floating {
+                            if ui.button(widgets::Txt::new("Studio")).clicked() {
+                                self.restore_studio(&root);
+                            }
+                        } else {
+                            if widgets::icon_button(ui, t, Icon::Settings, "Settings", self.settings_open).clicked() {
+                                self.settings_open = !self.settings_open;
+                            }
+                            if ui.button("−").on_hover_tr("Minimize to the control panel").clicked() {
+                                self.floated_from_minimize = true;
+                                root.send_viewport_cmd(egui::ViewportCommand::RequestPaintWhileHidden);
+                                root.send_viewport_cmd(egui::ViewportCommand::Minimized(true));
+                            }
+                        }
+                    });
+                });
+            }));
+    }
+
+    fn toggle_screen_mute(&mut self) {
+        self.s.screen_audio_muted = !self.s.screen_audio_muted;
+        if let Some(track) = self.recording.as_ref().and_then(|rec| rec.screen_audio.as_ref()) {
+            track.set_muted(self.s.screen_audio_muted);
         }
     }
 
@@ -2777,4 +2822,25 @@ fn status_line(
         Some(SourceState::Error(e)) => (t.danger, e.clone(), false),
         Some(SourceState::Off) => (t.text_tertiary, "Off".into(), false),
     }
+}
+
+const PANEL_BUTTONS: [&str; 9] = ["Go live", "Record", "Pause", "Mic", "Screen audio", "Video", "Back", "Next", "Output"];
+
+#[cfg(target_os = "macos")]
+fn choose_recordings_folder() -> Option<PathBuf> {
+    choose_local_url(true)?.path().map(|path| PathBuf::from(path.to_string()))
+}
+
+#[cfg(target_os = "macos")]
+fn choose_local_url(directory: bool) -> Option<objc2::rc::Retained<objc2_foundation::NSURL>> {
+    let marker = objc2::MainThreadMarker::new()?;
+    let panel = objc2_app_kit::NSOpenPanel::openPanel(marker);
+    panel.setCanChooseDirectories(directory);
+    panel.setCanChooseFiles(!directory);
+    panel.setCanCreateDirectories(directory);
+    const MODAL_OK: isize = 1;
+    if panel.runModal() != MODAL_OK {
+        return None;
+    }
+    panel.URL()
 }
