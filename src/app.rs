@@ -3610,11 +3610,15 @@ impl StudioApp {
 
     fn window_picker(&self, ui: &mut Ui, id: &'static str, current: &mut Option<String>) {
         let windows = self.devices.iter().filter(|device| device.kind == DeviceKind::Window).collect::<Vec<_>>();
-        let label = current.as_ref().and_then(|id| windows.iter().find(|device| &device.id == id))
-            .map_or_else(|| if current.is_some() { "Disconnected" } else { "Choose window" }, |device| device.name.as_str());
+        let selected = current.as_deref().and_then(|id| self.device(id));
+        let label = selected.map_or_else(|| if current.is_some() { "Select a window again" } else { "Entire screen" },
+            |device| device.name.as_str());
         egui::ComboBox::from_id_salt(id).selected_text(widgets::Txt::new(label).font(font(13.0)))
             .width(200.0).truncate().show_ui(ui, |ui| {
-                if windows.is_empty() {
+                ui.selectable_value(current, None, widgets::Txt::new("Entire screen"));
+                if let Some(device) = selected.filter(|device| device.id.starts_with("system-window:")) {
+                    ui.selectable_value(current, Some(device.id.clone()), widgets::Txt::new(&device.name));
+                } else if windows.is_empty() {
                     widgets::label(ui, widgets::Txt::new("No windows found"));
                 }
                 for device in windows {
