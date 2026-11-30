@@ -219,6 +219,19 @@ enum SceneKind {
 impl SceneKind {
     const ALL: [Self; 3] = [Self::Camera, Self::Window, Self::Link];
 
+    fn for_scene(scene: &Scene) -> Option<Self> {
+        let roles = scene.layout.roles();
+        if roles.contains(&Role::Screen) {
+            Some(Self::Window)
+        } else if roles.contains(&Role::Link) {
+            Some(Self::Link)
+        } else if scene.layout == Layout::Full(Role::Camera) {
+            Some(Self::Camera)
+        } else {
+            None
+        }
+    }
+
     fn details(self) -> (&'static str, Icon, Role) {
         match self {
             Self::Camera => ("Camera scene", Icon::Camera, Role::Camera),
@@ -239,6 +252,19 @@ impl SceneKind {
             shared_file: None,
             mirror_camera: None,
         }
+    }
+
+    fn apply_to(self, scene: &mut Scene) {
+        let (_, _, role) = self.details();
+        if self == Self::Camera {
+            scene.layout = Layout::Full(role);
+        } else {
+            scene.layout = Layout::Pip { main: role, pip: Role::Camera };
+            scene.overlay.get_or_insert_with(Overlay::default_scene_placement);
+        }
+        scene.window = (self == Self::Window).then(WindowSource::default);
+        scene.link_url = (self == Self::Link).then(String::new);
+        scene.shared_file = None;
     }
 }
 
@@ -270,6 +296,10 @@ pub struct StudioApp {
     s: Settings,
     live: bool,
     shot: Option<ScreenshotJob>,
+    #[cfg(target_os = "macos")]
+    system_window_picker: Option<(usize, capture::mac::SystemWindowPicker)>,
+    #[cfg(target_os = "macos")]
+    system_windows: HashMap<String, capture::mac::SystemWindowSelection>,
     watcher: DeviceWatcher,
     devices: Vec<DeviceInfo>,
     dev_gen: u64,
@@ -420,6 +450,10 @@ impl StudioApp {
             s,
             live,
             shot: shot.map(|path| ScreenshotJob { path, frames: 0, requested: false, done: Arc::new(AtomicBool::new(false)) }),
+            #[cfg(target_os = "macos")]
+            system_window_picker: None,
+            #[cfg(target_os = "macos")]
+            system_windows: HashMap::new(),
             watcher,
             devices: Vec::new(),
             dev_gen: u64::MAX,
@@ -573,13 +607,21 @@ impl StudioApp {
     }
 
     fn device(&self, id: &str) -> Option<&DeviceInfo> {
+        #[cfg(target_os = "macos")]
+        if let Some(selection) = self.system_windows.get(id) {
+            return Some(&selection.device);
+        }
         self.devices.iter().find(|d| d.id == id)
     }
 
     fn active_device(&self, role: Role) -> &Option<String> {
         if role == Role::Screen {
-            if let Some(window) = self.s.scenes.get(self.s.active_scene).and_then(|scene| scene.window.as_ref()) {
-                return &window.device;
+            if let Some(scene) = self.s.scenes.get(self.s.active_scene) {
+                if let Some(window) = &scene.window {
+                    if window.device.is_some() || scene.shared_file.is_some() {
+                        return &window.device;
+                    }
+                }
             }
         }
         self.s.device_for(role)
@@ -623,6 +665,13 @@ impl StudioApp {
                 if role == Role::Screen && self.s.record_screen_audio && capture::screen_audio_supported() {
                     source_opts.screen_audio = Some(self.screen_audio_feed.clone());
                 }
+                #[cfg(target_os = "macos")]
+                let h = if let Some(selection) = self.system_windows.get(&id) {
+                    selection.open(source_opts)
+                } else {
+                    capture::open(&dev, source_opts)
+                };
+                #[cfg(not(target_os = "macos"))]
                 let h = capture::open(&dev, source_opts);
                 self.mixer.set_source(role, Some(h.slot.clone()));
                 self.sources.insert(role, h);
@@ -746,11 +795,25 @@ impl StudioApp {
             return;
         }
         #[cfg(target_os = "macos")]
-        if let Some(window) = self.active_device(Role::Screen).as_deref().filter(|id| id.starts_with("window:")) {
-            if self.s.scenes[self.s.active_scene].layout.roles().contains(&Role::Screen) && !capture::mac::navigate_window(window, forward) {
-                self.toast("Allow Accessibility to navigate the shared window.".into(), None, true);
+        if let Some(window) = self.active_device(Role::Screen).as_deref().filter(|id| self.is_window_source(id)) {
+            if self.s.scenes[self.s.active_scene].layout.roles().contains(&Role::Screen) {
+                let moved = self.system_windows.get(window).map_or_else(|| capture::mac::navigate_window(window, forward), |selection| selection.navigate(forward));
+                if !moved {
+                    self.toast("Allow Accessibility to navigate the shared window.".into(), None, true);
+                }
             }
         }
+    }
+
+    fn is_window_source(&self, id: &str) -> bool {
+        if id.starts_with("window:") {
+            return true;
+        }
+        #[cfg(target_os = "macos")]
+        if self.system_windows.contains_key(id) {
+            return true;
+        }
+        false
     }
 
     // -- pause / mute / camera / audio bridge --------------------------------
@@ -873,6 +936,10 @@ impl StudioApp {
         mixer.active = self.s.active_scene;
         mixer.from = None;
         drop(mixer);
+        #[cfg(target_os = "macos")]
+        self.system_windows.retain(|id, _| self.s.scenes.iter().any(|scene| {
+            scene.window.as_ref().and_then(|window| window.device.as_deref()) == Some(id.as_str())
+        }));
         self.show_scene_link();
     }
 
@@ -1019,6 +1086,8 @@ impl StudioApp {
     }
 
     fn poll(&mut self, ctx: &egui::Context) {
+        #[cfg(target_os = "macos")]
+        self.poll_system_window_picker();
         if self.standby_record_until.is_some_and(|deadline| Instant::now() >= deadline) {
             self.standby_record_until = None;
             if let Some(recording) = &self.recording {
@@ -1346,9 +1415,21 @@ impl eframe::App for StudioApp {
         self.update_call_audio();
         self.update_program_texture(&ctx);
 
+        let scene = self.s.scenes.get(self.s.active_scene).map_or("", |scene| scene.name.as_str());
+        let scene_name = tr(scene);
+        let title = format!("Studio Record — {scene_name}");
+        ctx.send_viewport_cmd(egui::ViewportCommand::Title(title));
+        #[cfg(target_os = "macos")]
+        let minimize = {
+            let number = trf("Scene {}", &[&(self.s.active_scene + 1)]);
+            let title = format!("{number} — {scene_name}");
+            let minimize = studio_title_bar(ui, &t, &title);
+            if minimize {
+                self.floated_from_minimize = true;
+            }
+            minimize
+        };
         self.docked_panel(ui, &t);
-        let title = self.s.scenes.get(self.s.active_scene).map_or("", |scene| scene.name.as_str());
-        ctx.send_viewport_cmd(egui::ViewportCommand::Title(format!("Studio Record — {}", tr(title))));
         egui::CentralPanel::no_frame()
             .frame(egui::Frame::new().fill(Color32::from_rgb(233, 233, 238))
                 .inner_margin(egui::Margin { left: 14, right: 14, top: 14, bottom: 12 }))
@@ -1360,6 +1441,12 @@ impl eframe::App for StudioApp {
         self.setup_ui(&ctx, &t);
         self.toasts_ui(&ctx, &t);
         self.extra_windows(&ctx, &t);
+        #[cfg(target_os = "macos")]
+        if minimize {
+            // Show the child viewport before minimizing. eframe skips UI for
+            // a hidden root that doesn't yet have a visible child viewport.
+            ctx.send_viewport_cmd(egui::ViewportCommand::Minimized(true));
+        }
         if self.reopen_requested {
             self.reopen_requested = false;
             if let Some(storage) = frame.storage_mut() {
@@ -1382,13 +1469,14 @@ impl eframe::App for StudioApp {
 impl StudioApp {
     fn docked_panel(&mut self, ui: &mut Ui, t: &Tokens) {
         let height = self.s.panel_height.clamp(32.0, 56.0);
+        let reveal = ui.ctx().animate_bool(egui::Id::unique("scene-controls-reveal"), self.scene_controls_open);
         egui::Panel::bottom("transport")
-            .exact_size(height + if self.scene_controls_open { 66.0 } else { 17.0 })
+            .exact_size(height + 17.0 + 47.0 * reveal)
             .resizable(false)
             .frame(egui::Frame::new().fill(Color32::from_rgb(245, 245, 247))
                 .inner_margin(egui::Margin::symmetric(10, 8)))
             .show_separator_line(true)
-            .show(ui, |ui| self.panel_contents(ui, t, false));
+            .show(ui, |ui| self.panel_contents(ui, t, false, reveal > 0.0));
     }
 
     fn keyboard(&mut self, ctx: &egui::Context) {
@@ -1457,16 +1545,19 @@ impl StudioApp {
             ui.set_min_height(30.0);
             ui.spacing_mut().interact_size.y = 30.0;
             ui.spacing_mut().item_spacing.x = 8.0;
-            let source_width = (ui.available_width() - 384.0).max(170.0);
-            let camera = self.s.camera.clone();
-            let current = camera.as_deref().and_then(|id| self.device(id)).map_or("Camera", |d| d.name.as_str());
+            let device_width = 166.0;
+            let source_width = (ui.available_width() - 2.0 * device_width - 3.0 * 26.0 - 5.0 * 8.0).max(170.0);
+            let current = widgets::Txt::new(self.s.camera.as_deref().and_then(|id| self.device(id))
+                .map_or("Camera", |device| device.name.as_str()));
             let devices = self.devices_for(Role::Camera);
-            egui::ComboBox::from_id_salt("panel-camera").width(125.0).truncate()
-                .selected_text(widgets::Txt::new(current)).show_ui(ui, |ui| {
-                    for device in devices {
-                        ui.selectable_value(&mut self.s.camera, Some(device.id), widgets::Txt::new(device.name));
-                    }
-                });
+            ui.allocate_ui_with_layout(vec2(device_width, 30.0), panel_direction(), |ui| {
+                egui::ComboBox::from_id_salt("panel-camera").width(device_width).truncate()
+                    .selected_text(current).show_ui(ui, |ui| {
+                        for device in devices {
+                            ui.selectable_value(&mut self.s.camera, Some(device.id), widgets::Txt::new(device.name));
+                        }
+                    });
+            });
             if widgets::source_button(ui, t, Icon::Mirror, "Mirror the camera", self.camera_mirrored()).clicked() {
                 self.run(ui.ctx(), Command::Mirror);
             }
@@ -1482,7 +1573,7 @@ impl StudioApp {
                 }
             });
             if roles.contains(&Role::Link) && cfg!(target_os = "macos") {
-                let address = ui.add_sized([source_width - 34.0, 30.0], egui::TextEdit::singleline(&mut self.link_input)
+                let address = ui.add_sized([source_width - 40.0, 30.0], egui::TextEdit::singleline(&mut self.link_input)
                     .hint_text(widgets::Txt::new("Paste a link")));
                 let enter = address.lost_focus() && ui.input(|input| input.key_pressed(egui::Key::Enter));
                 if widgets::icon_button(ui, t, Icon::Refresh, "Reload the page", false).clicked() || enter {
@@ -1501,11 +1592,12 @@ impl StudioApp {
                 if role == Role::Screen {
                     let label = self.s.scenes[index].shared_file.as_deref()
                         .and_then(|url| url.rsplit('/').next())
-                        .or_else(|| self.active_device(role).as_deref().and_then(|id| self.device(id)).map(|device| device.name.as_str()))
+                        .or_else(|| self.active_device(role).as_deref().map(|id| {
+                            self.device(id).map_or("Select a window again", |device| device.name.as_str())
+                        }))
                         .unwrap_or("Entire screen");
                     if ui.add_sized([source_width, 30.0], egui::Button::new(widgets::Txt::new(label)).truncate()).clicked() {
                         self.share_picker = Some(SharePicker::default());
-                        self.watcher.refresh_now();
                     }
                 } else {
                     self.panel_source(ui, role, source_width);
@@ -1513,15 +1605,17 @@ impl StudioApp {
             } else {
                 ui.add_enabled(false, egui::Button::new(widgets::Txt::new("Source not used")).min_size(vec2(source_width, 30.0)));
             }
-            let mic = self.s.mic.as_deref().unwrap_or("Default microphone");
             let previous_mic = self.s.mic.clone();
-            egui::ComboBox::from_id_salt("panel-mic").width(125.0).truncate()
-                .selected_text(widgets::Txt::new(mic)).show_ui(ui, |ui| {
-                    ui.selectable_value(&mut self.s.mic, None, widgets::Txt::new("Default microphone"));
-                    for name in &self.mics {
-                        ui.selectable_value(&mut self.s.mic, Some(name.clone()), widgets::Txt::new(name));
-                    }
-                });
+            let mic = previous_mic.as_deref().unwrap_or("Default microphone");
+            ui.allocate_ui_with_layout(vec2(device_width, 30.0), panel_direction(), |ui| {
+                egui::ComboBox::from_id_salt("panel-mic").width(device_width).truncate()
+                    .selected_text(widgets::Txt::new(mic)).show_ui(ui, |ui| {
+                        ui.selectable_value(&mut self.s.mic, None, widgets::Txt::new("Default microphone"));
+                        for name in &self.mics {
+                            ui.selectable_value(&mut self.s.mic, Some(name.clone()), widgets::Txt::new(name));
+                        }
+                    });
+            });
             if self.s.mic != previous_mic && self.bridge.is_some() {
                 self.toggle_bridge();
                 self.toggle_bridge();
@@ -1531,7 +1625,8 @@ impl StudioApp {
 
     fn share_picker_window(&mut self, ctx: &egui::Context, t: &Tokens) {
         let Some(mut picker) = self.share_picker.take() else { return };
-        if !picker.previews_started && self.live && self.perm(PermKind::Screen) == PermStatus::Granted {
+        let can_capture = self.perm(PermKind::Screen) == PermStatus::Granted;
+        if !picker.previews_started && self.live && can_capture {
             let ids: Vec<_> = self.devices.iter().filter(|device| device.kind == DeviceKind::Window).take(20)
                 .filter_map(|device| device.id.strip_prefix("window:").and_then(|value| value.parse::<u32>().ok()))
                 .collect();
@@ -1571,7 +1666,12 @@ impl StudioApp {
                 cancelled |= ui.ctx().input(|input| input.viewport().close_requested() || input.key_pressed(egui::Key::Escape));
                 egui::Panel::bottom("picker-actions").show(ui, |ui| {
                     widgets::row(ui, |ui| {
-                        share = ui.add_enabled_ui(picker.choice != ShareChoice::File || picker.file.is_some(), |ui| {
+                        let ready = match &picker.choice {
+                            ShareChoice::Screen => can_capture && self.devices.iter().any(|device| device.kind == DeviceKind::Display),
+                            ShareChoice::Window(id) => can_capture && self.device(id).is_some(),
+                            ShareChoice::File => picker.file.is_some(),
+                        };
+                        share = ui.add_enabled_ui(ready, |ui| {
                             widgets::button(ui, t, Variant::Primary, None, "Share selected source", None, None, 30.0)
                         }).inner.clicked();
                         cancelled |= widgets::button(ui, t, Variant::Outline, None, "Cancel", None, None, 30.0).clicked();
@@ -1583,7 +1683,7 @@ impl StudioApp {
                             ShareChoice::Screen => tr("Entire screen").into_owned(),
                             ShareChoice::Window(id) => self.device(id).map_or_else(|| tr("Disconnected").into_owned(), |d| d.name.clone()),
                             ShareChoice::File => picker.file.as_deref().and_then(|url| url.rsplit('/').next())
-                                .unwrap_or_else(|| "File").to_owned(),
+                                .map_or_else(|| tr("File").into_owned(), str::to_owned),
                         };
                         widgets::label(ui, widgets::Txt::new(trf("Selected: {}", &[&chosen])).font(font_medium(13.0)));
                         ui.add(egui::TextEdit::singleline(&mut picker.search).hint_text(widgets::Txt::new("Search open windows")));
@@ -1636,13 +1736,39 @@ impl StudioApp {
                             }
                         }
                         widgets::caption(ui, t, "Open windows");
+                        if !can_capture {
+                            widgets::label(ui, widgets::Txt::new("Allow Screen & System Audio Recording to list open windows here.")
+                                .font(font(12.0)).color(t.text_secondary));
+                            #[cfg(target_os = "macos")]
+                            self.system_window_picker_button(ui, t);
+                            widgets::row(ui, |ui| {
+                                if widgets::button(ui, t, Variant::Primary, None, "Allow screen sharing", None, None, 30.0).clicked() {
+                                    permissions::request(PermKind::Screen, |_| {});
+                                    permissions::open_settings(PermKind::Screen);
+                                }
+                                if widgets::button(ui, t, Variant::Outline, None, "Reopen Studio Record", None, None, 30.0).clicked() {
+                                    self.reopen_requested = true;
+                                }
+                            });
+                            return;
+                        }
                         let search = picker.search.trim().to_lowercase();
+                        let mut windows = self.devices.iter().filter(|device| device.kind == DeviceKind::Window
+                            && (device.name.to_lowercase().contains(&search) || device.detail.to_lowercase().contains(&search)))
+                            .peekable();
+                        if windows.peek().is_none() {
+                            let message = if search.is_empty() { "No shareable windows found. Open a window to share." } else { "No windows match your search." };
+                            widgets::label(ui, widgets::Txt::new(message).font(font(12.0)).color(t.text_secondary));
+                            #[cfg(target_os = "macos")]
+                            if search.is_empty() {
+                                self.system_window_picker_button(ui, t);
+                            }
+                            return;
+                        }
                         let width = (ui.available_width() - 26.0) / 4.0;
                         egui::ScrollArea::vertical().show(ui, |ui| {
                             egui::Grid::new("picker-windows").num_columns(4).spacing(vec2(6.0, 6.0)).show(ui, |ui| {
-                                for (index, window) in self.devices.iter().filter(|d| d.kind == DeviceKind::Window
-                                    && d.name.to_lowercase().contains(&search)).enumerate()
-                                {
+                                for (index, window) in windows.enumerate() {
                                     let candidate = ShareChoice::Window(window.id.clone());
                                     let (bounds, tile) = ui.allocate_exact_size(vec2(width, width * 0.62 + 27.0), Sense::click());
                                     let picked = picker.choice == candidate;
@@ -1694,6 +1820,40 @@ impl StudioApp {
         }
     }
 
+    #[cfg(target_os = "macos")]
+    fn system_window_picker_button(&mut self, ui: &mut Ui, t: &Tokens) {
+        if !capture::mac::system_window_picker_available() {
+            return;
+        }
+        let response = ui.add_enabled_ui(self.system_window_picker.is_none(), |ui| {
+            widgets::button(ui, t, Variant::Outline, Some(Icon::Window), "Choose a window in macOS", None, None, 30.0)
+        }).inner;
+        if response.clicked() {
+            self.system_window_picker = capture::mac::SystemWindowPicker::present().map(|picker| (self.s.active_scene, picker));
+        }
+    }
+
+    #[cfg(target_os = "macos")]
+    fn poll_system_window_picker(&mut self) {
+        let Some((index, picker)) = &self.system_window_picker else { return };
+        let Ok(result) = picker.result.try_recv() else { return };
+        let index = *index;
+        self.system_window_picker = None;
+        match result {
+            Ok(Some(selection)) if index == self.s.active_scene && self.s.scenes[index].layout.roles().contains(&Role::Screen) => {
+                let previous = self.active_device(Role::Screen).clone();
+                let id = selection.device.id.clone();
+                self.system_windows.insert(id.clone(), selection);
+                self.s.scenes[index].window = Some(WindowSource { device: Some(id) });
+                self.s.scenes[index].shared_file = None;
+                self.share_picker = None;
+                self.apply_scene_changes(previous);
+            }
+            Err(error) => self.toast(error, None, true),
+            _ => {}
+        }
+    }
+
     fn panel_source(&mut self, ui: &mut Ui, role: Role, width: f32) {
         let index = self.s.active_scene;
         let previous = self.active_device(role).clone();
@@ -1738,7 +1898,7 @@ impl StudioApp {
     }
 
     fn overlay_handles(&mut self, ui: &mut Ui, t: &Tokens, preview: Rect) {
-        if !self.camera_overlay_unlocked || self.panel_locked {
+        if !self.camera_overlay_unlocked || self.panel_locked || !self.s.camera_on {
             return;
         }
         let Some(scene) = self.s.scenes.get(self.s.active_scene) else { return };
@@ -1896,7 +2056,7 @@ impl StudioApp {
 
         // Explain empty slots right where they appear.
         let scene = self.s.scenes.get(self.s.active_scene);
-        let layout = scene.map_or(Layout::Full(Role::Camera), Scene::output_layout);
+        let layout = self.preview_layout();
         let any_live = layout.roles().iter().any(|r| self.role_live(*r));
         for (role, b, round) in mixer::layout_boxes(layout, scene.and_then(|scene| scene.overlay), &self.s.mix) {
             if self.mixer.hold() || self.role_live(role) {
@@ -1953,6 +2113,14 @@ impl StudioApp {
         // Tally frame.
         let border = if recording { Stroke::new(2.0, t.accent) } else { Stroke::new(1.0, t.border_subtle) };
         p.rect_stroke(rect, radius, border, StrokeKind::Outside);
+    }
+
+    fn preview_layout(&self) -> Layout {
+        let layout = self.s.scenes.get(self.s.active_scene).map_or(Layout::Full(Role::Camera), Scene::output_layout);
+        match layout {
+            Layout::Pip { main, pip: Role::Camera } if !self.s.camera_on => Layout::Full(main),
+            _ => layout,
+        }
     }
 
     fn role_live(&self, role: Role) -> bool {
@@ -3221,7 +3389,7 @@ impl StudioApp {
         let mut remove = false;
         let previous_device = self.active_device(Role::Screen).clone();
         self.selected_scene_row = self.selected_scene_row.min(self.s.scenes.len().saturating_sub(1));
-        widgets::caption(ui, t, "Scenes");
+        widgets::caption(ui, t, "Scenes in the panel");
         let can_remove = self.s.scenes.len() > 1;
         widgets::card(ui, t, |ui| {
             for (index, scene) in self.s.scenes.iter_mut().enumerate() {
@@ -3238,7 +3406,8 @@ impl StudioApp {
                             editor = SceneEditor::Edit { index: Some(index), draft: scene.clone() };
                         }
                         let rename = ui.add(egui::TextEdit::singleline(&mut scene.name)
-                            .desired_width((ui.available_width() - 210.0).clamp(90.0, 265.0)));
+                            .desired_width((ui.available_width() - 255.0).clamp(75.0, 240.0))
+                            .align(if i18n::rtl() { Align2::RIGHT_CENTER } else { Align2::LEFT_CENTER }));
                         if rename.changed() {
                             changed = true;
                             self.selected_scene_row = index;
@@ -3247,7 +3416,20 @@ impl StudioApp {
                             scene.name = tr("Scene").into_owned();
                             changed = true;
                         }
-                        if widgets::button(ui, t, Variant::Outline, Some(icon), label, None, Some(115.0), 26.0).clicked() {
+                        if let Some(kind) = SceneKind::for_scene(scene) {
+                            let selection = match kind {
+                                SceneKind::Camera => 0,
+                                SceneKind::Window => 1,
+                                SceneKind::Link => 2,
+                            };
+                            if let Some(mode) = widgets::segmented(ui, t, &format!("scene-mode-{index}"),
+                                &["Camera", "Window sharing", "Link"], selection, 165.0).filter(|mode| *mode != selection)
+                            {
+                                SceneKind::ALL[mode].apply_to(scene);
+                                self.selected_scene_row = index;
+                                changed = true;
+                            }
+                        } else if widgets::button(ui, t, Variant::Outline, Some(icon), label, None, Some(165.0), 26.0).clicked() {
                             self.selected_scene_row = index;
                             editor = SceneEditor::Edit { index: Some(index), draft: scene.clone() };
                         }
@@ -3274,6 +3456,8 @@ impl StudioApp {
                 widgets::label(ui, widgets::Txt::new(trf("{} of 9", &[&self.s.scenes.len()])).font(font(12.0)).color(t.text_secondary));
             });
         });
+        widgets::label(ui, widgets::Txt::new("New scenes appear immediately in the control panel.")
+            .font(font(11.5)).color(t.text_secondary));
         if remove {
             let index = self.selected_scene_row;
             self.s.scenes.remove(index);
@@ -3290,7 +3474,16 @@ impl StudioApp {
         widgets::caption(ui, t, "Camera");
         widgets::card(ui, t, |ui| {
             let mut separate = self.s.mix.shared_overlay.is_none();
-            if ui.checkbox(&mut separate, widgets::Txt::new("Separate camera settings for each scene")).changed() {
+            let changed = widgets::row(ui, |ui| {
+                widgets::col(ui, |ui| {
+                    widgets::label(ui, widgets::Txt::new("Separate camera settings for each scene"));
+                    widgets::label(ui, widgets::Txt::new("Position, size, mirroring and shape are saved for each scene.")
+                        .font(font(11.5)).color(t.text_secondary));
+                });
+                ui.with_layout(widgets::end(Align::Center), |ui| widgets::switch(ui, t, &mut separate)
+                    .accessible_name(tr("Separate camera settings for each scene"))).inner.changed()
+            }).inner;
+            if changed {
                 if separate {
                     let shared = self.s.mix.shared_overlay.take();
                     for scene in &mut self.s.scenes {
@@ -3354,7 +3547,7 @@ impl StudioApp {
                 _ => {}
             }
             if matches!(draft.layout, Layout::Pip { pip: Role::Camera, .. }) {
-                let mut overlay = self.s.mix.shared_overlay.or(draft.overlay).unwrap_or_else(|| Overlay::from_settings(&self.s.mix));
+                let mut overlay = self.s.mix.shared_overlay.or(draft.overlay).unwrap_or_else(Overlay::default_scene_placement);
                 let selected = usize::from(overlay.shape == PipShape::Circle);
                 if let Some(index) = widgets::segmented(ui, t, "draft-shape", &["Rounded square", "Circle"], selected, ui.available_width()) {
                     overlay.shape = if index == 0 { PipShape::Square } else { PipShape::Circle };
@@ -3626,6 +3819,7 @@ impl StudioApp {
             |ui, _| {
                 egui::CentralPanel::no_frame()
                     .frame(egui::Frame::new().fill(t.bg_base.gamma_multiply(self.s.panel_opacity as f32 / 100.0))
+                        .corner_radius(14)
                         .inner_margin(egui::Margin::symmetric(8, 7)))
                     .show(ui, |ui| {
                         let grip = ui.max_rect().left_center();
@@ -3642,15 +3836,29 @@ impl StudioApp {
                         }
                         ui.add_space(1.0);
                         ui.scope_builder(egui::UiBuilder::new().max_rect(ui.max_rect().shrink2(vec2(14.0, 0.0))),
-                            |ui| self.panel_contents(ui, t, true));
+                            |ui| self.panel_contents(ui, t, true, self.scene_controls_open));
                         let center = ui.max_rect().center_bottom() - vec2(0.0, 3.0);
                         let handle = Rect::from_center_size(center, vec2(48.0, 10.0));
-                        let resize = ui.interact(handle, ui.scope_id().with("floating-height"), Sense::drag())
+                        let id = ui.scope_id().with("floating-height");
+                        let resize = ui.interact(handle, id, Sense::drag())
                             .on_hover_cursor(egui::CursorIcon::ResizeVertical).on_hover_tr("Change panel height");
                         ui.painter().rect_filled(Rect::from_center_size(center, vec2(32.0, 3.0)), 2, t.border_strong);
-                        if resize.dragged() {
-                            let delta = ui.input(|input| input.pointer.delta().y);
-                            self.s.panel_height = (self.s.panel_height + delta).clamp(32.0, 56.0);
+                        if resize.drag_started() {
+                            let origin = ui.input(|input| input.pointer.press_origin()).unwrap_or(center);
+                            ui.data_mut(|data| data.insert_temp(id, (origin.y, self.s.panel_height)));
+                        }
+                        if let Some((origin, initial)) = ui.data(|data| data.get_temp::<(f32, f32)>(id)) {
+                            if let Some(point) = resize.interact_pointer_pos() {
+                                let next_height = (initial + point.y - origin).clamp(32.0, 56.0);
+                                if next_height != self.s.panel_height {
+                                    let change = next_height - self.s.panel_height;
+                                    self.s.panel_height = next_height;
+                                    ui.ctx().send_viewport_cmd(egui::ViewportCommand::InnerSize(vec2(width, height + change)));
+                                }
+                            }
+                            if resize.drag_stopped() {
+                                ui.data_mut(|data| data.remove::<(f32, f32)>(id));
+                            }
                         }
                     });
                 if ui.ctx().input(|i| i.viewport().close_requested()) {
@@ -3668,24 +3876,40 @@ impl StudioApp {
         ctx.send_viewport_cmd_to(egui::ViewportId::ROOT, egui::ViewportCommand::Focus);
     }
 
-    fn panel_contents(&mut self, ui: &mut Ui, t: &Tokens, floating: bool) {
+    fn panel_contents(&mut self, ui: &mut Ui, t: &Tokens, floating: bool, show_scene_controls: bool) {
+        ui.spacing_mut().item_spacing.y = 0.0;
         let locked = self.panel_locked;
         let root = ui.ctx().clone();
         let height = self.s.panel_height.clamp(32.0, 56.0);
         let fixed = self.s.panel_buttons.iter().enumerate().filter(|(_, on)| **on)
-            .map(|(index, _)| transport_width(index, height, self.recording.is_some()) + 7.0).sum::<f32>();
+            .map(|(index, _)| transport_width(index, height, self.recording.is_some()) + 5.0).sum::<f32>();
         let tab_width = if height >= 46.0 { 60.0 } else { height - 8.0 };
         let tabs_width = self.s.scenes.len() as f32 * (tab_width + 2.0) + 4.0;
         let width = ui.available_width();
-        let scenes_width = tabs_width.min((width - fixed - 119.0).max(30.0));
+        let scenes_width = tabs_width.min((width - fixed - 147.0).max(30.0));
         ui.allocate_ui_with_layout(vec2(width, height), panel_direction(), |ui| {
             ui.set_min_size(vec2(width, height));
             ui.spacing_mut().item_spacing.x = 7.0;
-            self.transport_buttons(ui, t, 0..3, locked);
+            ui.scope(|ui| {
+                ui.spacing_mut().item_spacing.x = 5.0;
+                self.transport_buttons(ui, t, 0..3, locked);
+            });
+            panel_divider(ui, t, height);
             ui.add_enabled_ui(!locked, |ui| {
                 self.scene_tabs(ui, t, scenes_width, tabs_width, tab_width, height, floating);
             });
-            self.transport_buttons(ui, t, 3..PANEL_BUTTONS.len(), locked);
+            panel_divider(ui, t, height);
+            ui.scope(|ui| {
+                ui.spacing_mut().item_spacing.x = 5.0;
+                self.transport_buttons(ui, t, 3..6, locked);
+            });
+            if self.s.panel_buttons[6..].iter().any(|on| *on) {
+                panel_divider(ui, t, height);
+                ui.scope(|ui| {
+                    ui.spacing_mut().item_spacing.x = 5.0;
+                    self.transport_buttons(ui, t, 6..PANEL_BUTTONS.len(), locked);
+                });
+            }
             ui.add_space((ui.available_width() - 107.0).max(0.0));
             ui.allocate_ui_with_layout(vec2(100.0, height), panel_direction(), |ui| {
                 ui.spacing_mut().item_spacing.x = 2.0;
@@ -3716,10 +3940,10 @@ impl StudioApp {
                 });
             });
         });
-        if self.scene_controls_open {
-            ui.add_space(3.0);
-            ui.separator();
-            ui.add_space(3.0);
+        if show_scene_controls {
+            ui.add_space(7.0);
+            ui.add(egui::Separator::default().spacing(1.0));
+            ui.add_space(8.0);
             ui.add_enabled_ui(!locked, |ui| self.scene_controls(ui, t));
         }
     }
@@ -3806,7 +4030,7 @@ impl StudioApp {
         let can_slide = self.scene_link(self.s.active_scene).is_some()
             && self.link.as_ref().is_some_and(|page| !page.url.is_empty())
             || cfg!(target_os = "macos") && self.s.scenes.get(self.s.active_scene).is_some_and(|scene| scene.layout.roles().contains(&Role::Screen))
-                && self.active_device(Role::Screen).as_deref().is_some_and(|id| id.starts_with("window:"));
+                && self.active_device(Role::Screen).as_deref().is_some_and(|id| self.is_window_source(id));
         let mut action = None;
         for index in range {
             if !self.s.panel_buttons[index] {
@@ -3815,11 +4039,17 @@ impl StudioApp {
             let (icon, label, active, warning) = actions[index];
             let enabled = !locked && (index != 6 && index != 7 || can_slide);
             let mut colors = *t;
+            if !t.dark {
+                colors.bg_surface = Color32::WHITE;
+                colors.text_secondary = Color32::from_rgb(58, 58, 60);
+            }
             if index == 1 && active || warning {
                 colors.accent = Color32::from_rgb(209, 41, 31);
                 colors.accent_soft = Color32::from_rgb(255, 228, 226);
                 colors.warning = colors.accent;
                 colors.hover_tint = colors.accent_soft;
+            } else if index == 1 {
+                colors.text_primary = Color32::from_rgb(255, 59, 48);
             } else if (3..=5).contains(&index) {
                 colors.text_primary = Color32::from_rgb(36, 161, 72);
             }
@@ -4151,6 +4381,67 @@ fn panel_direction() -> egui::Layout {
     }
 }
 
+fn panel_divider(ui: &mut Ui, t: &Tokens, height: f32) {
+    let (rule, _) = ui.allocate_exact_size(vec2(1.0, height - 12.0), Sense::hover());
+    ui.painter().vline(rule.center().x, rule.y_range(), Stroke::new(1.0, t.border_subtle));
+}
+
+#[cfg(target_os = "macos")]
+fn studio_title_bar(ui: &mut Ui, t: &Tokens, title: &str) -> bool {
+    let mut minimize = ui.input(|input| input.modifiers.command && input.key_pressed(egui::Key::M));
+    egui::Panel::top("studio-title").exact_size(40.0).resizable(false).show_separator_line(false)
+        .frame(egui::Frame::new().fill(Color32::from_rgb(247, 247, 249)))
+        .show(ui, |ui| {
+            let bounds = ui.max_rect();
+            let painter = ui.painter();
+            painter.hline(bounds.x_range(), bounds.bottom() - 0.5, Stroke::new(1.0, t.border_subtle));
+            let color = Color32::from_rgb(74, 74, 77);
+            let brand = widgets::text_galley(painter, "Studio Record — ", font_semibold(13.0), color);
+            let scene = widgets::text_galley(painter, title, font_semibold(13.0), color);
+            let total = vec2(brand.size().x + scene.size().x, brand.size().y.max(scene.size().y));
+            let start = bounds.center() - total / 2.0;
+            painter.galley(start, brand.clone(), color);
+            painter.galley(start + vec2(brand.size().x, 0.0), scene, color);
+
+            let drag_area = Rect::from_min_max(bounds.left_top() + vec2(77.0, 0.0), bounds.right_bottom());
+            let drag = ui.interact(drag_area, ui.scope_id().with("title-drag"), Sense::click_and_drag());
+            let maximized = ui.input(|input| input.viewport().maximized.unwrap_or(false));
+            if drag.drag_started() {
+                ui.ctx().send_viewport_cmd(egui::ViewportCommand::StartDrag);
+            }
+            if drag.double_clicked() {
+                ui.ctx().send_viewport_cmd(egui::ViewportCommand::Maximized(!maximized));
+            }
+            let buttons = [
+                ("Close window", Color32::from_rgb(255, 95, 87)),
+                ("Minimize to the control panel", Color32::from_rgb(254, 188, 46)),
+                ("Full screen", Color32::from_rgb(40, 200, 64)),
+            ];
+            for (index, (label, color)) in buttons.into_iter().enumerate() {
+                let center = pos2(bounds.left() + 20.0 + index as f32 * 20.0, bounds.center().y);
+                let hit = Rect::from_center_size(center, vec2(19.0, 24.0));
+                let button = ui.interact(hit, ui.scope_id().with(("title-button", index)), Sense::click())
+                    .accessible_name(tr(label)).on_hover_tr(label);
+                painter.circle_filled(center, 6.0, color);
+                if index == 1 && button.hovered() {
+                    painter.line_segment([center - vec2(3.0, 0.0), center + vec2(3.0, 0.0)],
+                        Stroke::new(1.4, Color32::from_rgb(126, 78, 12)));
+                }
+                if button.clicked() {
+                    match index {
+                        0 => ui.ctx().send_viewport_cmd(egui::ViewportCommand::Close),
+                        1 => minimize = true,
+                        _ => {
+                            let fullscreen = ui.input(|input| input.viewport().fullscreen.unwrap_or(false));
+                            ui.ctx().send_viewport_cmd(egui::ViewportCommand::Fullscreen(!fullscreen));
+                        }
+                    }
+                }
+            }
+        });
+    minimize
+}
+
 #[cfg(target_os = "macos")]
 fn picker_cursor_position(title: &str) -> Option<egui::Pos2> {
     use objc2_app_kit::NSApplication;
@@ -4238,7 +4529,7 @@ mod scene_editor_tests {
             screen_rect: Some(Rect::from_min_size(pos2(0.0, 0.0), vec2(920.0, 180.0))),
             ..Default::default()
         };
-        let draw = |input, app: &mut StudioApp| ctx.run_ui(input, |ui| app.panel_contents(ui, &tokens, false));
+        let draw = |input, app: &mut StudioApp| ctx.run_ui(input, |ui| app.panel_contents(ui, &tokens, false, true));
         for _ in 0..2 {
             app.s.mic_muted = false;
             app.s.screen_audio_muted = true;
@@ -4276,6 +4567,7 @@ mod scene_editor_tests {
         let cc = eframe::CreationContext::_new_kittest(ctx.clone());
         let mut app = StudioApp::new(&cc, Some(PathBuf::from("unused.png")));
         let tokens = Tokens::light();
+        ctx.global_style_mut(|style| style.animation_time = 0.0);
         i18n::set(Lang::He);
         let screen = Rect::from_min_size(pos2(0.0, 0.0), vec2(880.0, 560.0));
         let frame = || egui::RawInput { screen_rect: Some(screen), ..Default::default() };
@@ -4302,9 +4594,55 @@ mod scene_editor_tests {
                     .map(position);
                 assert!(buttons.windows(2).all(|pair| pair[0].x > pair[1].x), "{buttons:?}");
                 assert!(buttons.iter().all(|point| (point.y - buttons[0].y).abs() < 1.0), "{buttons:?}");
+                if open {
+                    let microphone = position("Default microphone");
+                    assert!(microphone.x < buttons[7].x && microphone.y > buttons[0].y, "{microphone:?}");
+                }
             }
         }
         i18n::set(Lang::En);
+        app.mixer.stop();
+    }
+
+    #[test]
+    fn collapsing_scene_controls_releases_preview_space_gradually() {
+        let ctx = egui::Context::default();
+        let cc = eframe::CreationContext::_new_kittest(ctx.clone());
+        let mut app = StudioApp::new(&cc, Some(PathBuf::from("unused.png")));
+        let tokens = Tokens::light();
+        let mut draw = |time, open| {
+            app.scene_controls_open = open;
+            let input = egui::RawInput { time: Some(time), ..Default::default() };
+            let mut height = 0.0;
+            ctx.run_ui(input, |ui| {
+                app.docked_panel(ui, &tokens);
+                height = ui.available_height();
+            }).drop_without_applying_deltas();
+            height
+        };
+        let start = draw(1.0, true);
+        draw(1.016, false);
+        let middle = draw(1.085, false);
+        let end = draw(1.3, false);
+        assert!(start < middle && middle < end, "{start} → {middle} → {end}");
+        app.mixer.stop();
+    }
+
+    #[test]
+    fn disabling_video_hides_only_the_overlay_in_shared_scenes() {
+        let cc = eframe::CreationContext::_new_kittest(egui::Context::default());
+        let mut app = StudioApp::new(&cc, Some(PathBuf::from("unused.png")));
+        for (index, source) in [Role::Camera, Role::Screen, Role::Link].into_iter().enumerate() {
+            app.switch_scene(index);
+            let enabled_layout = app.preview_layout();
+            let geometry = |app: &StudioApp| app.s.scenes[index].overlay.map(|o| (o.x, o.y, o.width, o.shape));
+            let placement = geometry(&app);
+            app.toggle_camera();
+            assert_eq!(app.preview_layout(), Layout::Full(source));
+            assert_eq!(geometry(&app), placement);
+            app.toggle_camera();
+            assert_eq!(app.preview_layout(), enabled_layout);
+        }
         app.mixer.stop();
     }
 
@@ -4345,14 +4683,14 @@ mod scene_editor_tests {
         assert_eq!(app.s.scenes.len(), 4);
         for index in 0..3 {
             app.switch_scene(index);
-            let panel = ctx.run_ui(raw(), |ui| app.panel_contents(ui, &tokens, false));
+            let panel = ctx.run_ui(raw(), |ui| app.panel_contents(ui, &tokens, false, true));
             assert!(text_center(&panel.shapes, "Teaching").is_some(), "new scene is visible from scene {index}");
             assert!(text_center(&panel.shapes, "4").is_some());
         }
 
         app.restore_studio(&ctx);
         app.s.panel_height = 40.0;
-        let compact = ctx.run_ui(raw(), |ui| app.panel_contents(ui, &tokens, true));
+        let compact = ctx.run_ui(raw(), |ui| app.panel_contents(ui, &tokens, true, true));
         assert!(text_center(&compact.shapes, "Teaching").is_none());
         assert!(text_center(&compact.shapes, "4").is_some());
         app.mixer.stop();

@@ -123,6 +123,11 @@ impl CaptureCtx {
 }
 
 pub fn open(device: &DeviceInfo, opts: CaptureOptions) -> CaptureHandle {
+    let dev = device.clone();
+    open_with(device, opts, move |ctx| run_source(dev, ctx))
+}
+
+fn open_with(device: &DeviceInfo, opts: CaptureOptions, run: impl FnOnce(CaptureCtx) + Send + 'static) -> CaptureHandle {
     let ctx = CaptureCtx {
         slot: FrameSlot::default(),
         state: Arc::new(Mutex::new(SourceState::Starting)),
@@ -130,11 +135,10 @@ pub fn open(device: &DeviceInfo, opts: CaptureOptions) -> CaptureHandle {
         stop: Arc::new(AtomicBool::new(false)),
         opts,
     };
-    let dev = device.clone();
     let c2 = ctx.clone();
     let thread = std::thread::Builder::new()
         .name(format!("capture {}", device.name))
-        .spawn(move || run_source(dev, c2))
+        .spawn(move || run(c2))
         .ok();
     CaptureHandle { device: device.clone(), slot: ctx.slot, state: ctx.state, fps: ctx.fps, stop: ctx.stop, thread }
 }

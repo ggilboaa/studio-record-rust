@@ -10,12 +10,12 @@
 
 #![allow(deprecated)]
 
-use super::{CaptureCtx, DeviceInfo, DeviceKind, Permission, SourceState};
+use super::{CaptureCtx, CaptureHandle, CaptureOptions, DeviceInfo, DeviceKind, Permission, SourceState};
 use crate::frame::{FpsMeter, Frame, FrameSlot};
 use crate::recording_audio::{ScreenAudioFeed, SCREEN_CHANNELS, SCREEN_RATE};
 use objc2::rc::{autoreleasepool, Retained};
 use objc2::runtime::ProtocolObject;
-use objc2::{define_class, msg_send, AllocAnyThread, DefinedClass};
+use objc2::{define_class, msg_send, AllocAnyThread, DefinedClass, Message};
 use objc2_av_foundation::{
     AVCaptureConnection, AVCaptureDevice, AVCaptureDeviceInput, AVCaptureInput,
     AVCaptureOutput, AVCaptureScreenInput, AVCaptureSession, AVCaptureSessionPreset1280x720,
@@ -34,7 +34,8 @@ use objc2_core_video::{
 };
 use objc2_foundation::{NSArray, NSDictionary, NSError, NSNumber, NSObject, NSObjectProtocol, NSProcessInfo, NSString};
 use objc2_screen_capture_kit::{
-    SCContentFilter, SCShareableContent, SCStream, SCStreamConfiguration, SCStreamOutput, SCStreamOutputType,
+    SCContentFilter, SCContentSharingPicker, SCContentSharingPickerConfiguration, SCContentSharingPickerMode,
+    SCContentSharingPickerObserver, SCShareableContent, SCStream, SCStreamConfiguration, SCStreamOutput, SCStreamOutputType,
 };
 use parking_lot::Mutex;
 use std::ffi::c_void;
@@ -412,6 +413,119 @@ pub fn run(dev: &DeviceInfo, ctx: &CaptureCtx) {
 struct SendBox<T>(T);
 unsafe impl<T> Send for SendBox<T> {}
 
+pub fn system_window_picker_available() -> bool {
+    NSProcessInfo::processInfo().operatingSystemVersion().majorVersion >= 14
+}
+
+pub struct SystemWindowSelection {
+    pub device: DeviceInfo,
+    source: SckSource,
+    owner: Option<i32>,
+}
+
+impl SystemWindowSelection {
+    pub fn open(&self, options: CaptureOptions) -> CaptureHandle {
+        let source = self.source.clone();
+        super::open_with(&self.device, options, move |ctx| {
+            if let Err(error) = run_sck_stream(&ctx, source) {
+                ctx.set(SourceState::Error(error));
+            }
+        })
+    }
+
+    pub fn navigate(&self, forward: bool) -> bool {
+        self.owner.is_some_and(|owner| navigate_window_owner(owner, forward))
+    }
+}
+
+type PickerResult = Result<Option<SystemWindowSelection>, String>;
+
+struct PickerEvents {
+    result: crossbeam_channel::Sender<PickerResult>,
+}
+
+define_class!(
+    #[unsafe(super(NSObject))]
+    #[ivars = PickerEvents]
+    struct WindowPickerObserver;
+
+    unsafe impl NSObjectProtocol for WindowPickerObserver {}
+
+    unsafe impl SCContentSharingPickerObserver for WindowPickerObserver {
+        #[unsafe(method(contentSharingPicker:didCancelForStream:))]
+        unsafe fn cancelled(&self, _picker: &SCContentSharingPicker, _stream: Option<&SCStream>) {
+            let _ = self.ivars().result.try_send(Ok(None));
+        }
+
+        #[unsafe(method(contentSharingPicker:didUpdateWithFilter:forStream:))]
+        unsafe fn selected(&self, _picker: &SCContentSharingPicker, filter: &SCContentFilter, _stream: Option<&SCStream>) {
+            static NEXT_WINDOW: AtomicU64 = AtomicU64::new(1);
+            let bounds = filter.contentRect().size;
+            let scale = f64::from(filter.pointPixelScale().max(1.0));
+            let window = filter.respondsToSelector(objc2::sel!(includedWindows))
+                .then(|| filter.includedWindows().firstObject()).flatten();
+            let owner = window.as_ref().and_then(|window| window.owningApplication());
+            let detail = owner.as_ref().map(|owner| owner.applicationName().to_string()).unwrap_or_default();
+            let name = window.as_ref().and_then(|window| window.title()).map(|name| name.to_string())
+                .filter(|name| !name.trim().is_empty())
+                .unwrap_or_else(|| if detail.is_empty() { "Window selected in macOS".into() } else { detail.clone() });
+            let number = NEXT_WINDOW.fetch_add(1, Ordering::Relaxed);
+            let device = DeviceInfo {
+                id: format!("system-window:{}:{number}", std::process::id()),
+                kind: DeviceKind::Window, name, detail, is_virtual: false,
+            };
+            let owner = owner.map(|owner| owner.processID());
+            let source = SckSource {
+                filter: filter.retain(), width: bounds.width, height: bounds.height, scale, allow_audio: true,
+            };
+            let _ = self.ivars().result.try_send(Ok(Some(SystemWindowSelection { device, source, owner })));
+        }
+
+        #[unsafe(method(contentSharingPickerStartDidFailWithError:))]
+        unsafe fn failed(&self, error: &NSError) {
+            let _ = self.ivars().result.try_send(Err(error.localizedDescription().to_string()));
+        }
+    }
+);
+
+pub struct SystemWindowPicker {
+    picker: Retained<SCContentSharingPicker>,
+    observer: Retained<WindowPickerObserver>,
+    pub result: crossbeam_channel::Receiver<PickerResult>,
+}
+
+impl SystemWindowPicker {
+    pub fn present() -> Option<Self> {
+        if !system_window_picker_available() {
+            return None;
+        }
+        let (send, result) = crossbeam_channel::bounded(1);
+        unsafe {
+            let observer = WindowPickerObserver::alloc().set_ivars(PickerEvents { result: send });
+            let observer: Retained<WindowPickerObserver> = msg_send![super(observer), init];
+            let picker = SCContentSharingPicker::sharedPicker();
+            let config = SCContentSharingPickerConfiguration::new();
+            config.setAllowedPickerModes(SCContentSharingPickerMode::SingleWindow);
+            config.setAllowsChangingSelectedContent(false);
+            let own_app = crate::permissions::bundle_id().unwrap_or_else(|| "org.studiorecord.desktop".into());
+            let own_app = NSString::from_str(&own_app);
+            let zoom = NSString::from_str("us.zoom.xos");
+            config.setExcludedBundleIDs(&NSArray::from_slice(&[&*own_app, &*zoom]));
+            picker.setDefaultConfiguration(&config);
+            picker.addObserver(ProtocolObject::from_ref(&*observer));
+            picker.setActive(true);
+            picker.present();
+            Some(Self { picker, observer, result })
+        }
+    }
+}
+
+impl Drop for SystemWindowPicker {
+    fn drop(&mut self) {
+        unsafe { self.picker.removeObserver(ProtocolObject::from_ref(&*self.observer)) };
+    }
+}
+
 fn shareable_content() -> Result<Retained<SCShareableContent>, String> {
     let (tx, rx) = std::sync::mpsc::channel::<Result<SendBox<Retained<SCShareableContent>>, String>>();
     let block = block2::RcBlock::new(move |content: *mut SCShareableContent, err: *mut NSError| {
@@ -446,12 +560,15 @@ extern "C" {
 }
 
 pub fn navigate_window(device: &str, forward: bool) -> bool {
+    let owner = device.strip_prefix("window:").and_then(|id| id.parse().ok())
+        .and_then(|id| WINDOW_OWNERS.get()?.lock().get(&id).copied());
+    owner.is_some_and(|owner| navigate_window_owner(owner, forward))
+}
+
+fn navigate_window_owner(owner: i32, forward: bool) -> bool {
     if !crate::permissions::accessibility_granted() {
         return false;
     }
-    let owner = device.strip_prefix("window:").and_then(|id| id.parse().ok())
-        .and_then(|id| WINDOW_OWNERS.get()?.lock().get(&id).copied());
-    let Some(owner) = owner else { return false };
     unsafe {
         for key_down in [true, false] {
             let event = CGEventCreateKeyboardEvent(std::ptr::null(), if forward { 124 } else { 123 }, key_down);
@@ -525,18 +642,29 @@ enum Target {
     Window(u32),
 }
 
+#[derive(Clone)]
+struct SckSource {
+    filter: Retained<SCContentFilter>,
+    width: f64,
+    height: f64,
+    scale: f64,
+    allow_audio: bool,
+}
+
+// The content filter is immutable after selection. Move it to the same
+// capture worker that owns and operates the SCStream.
+unsafe impl Send for SckSource {}
+
 fn run_sck(ctx: &CaptureCtx, target: Target) -> Result<(), String> {
     let content = shareable_content()?;
     let me = std::process::id() as i32;
-    let last_frame_ms = Arc::new(AtomicU64::new(0));
-    let epoch = Instant::now();
-    let (stream, _delegate, _queue, window_size) = autoreleasepool(|_| unsafe {
+    let source = autoreleasepool(|_| unsafe {
         let is_zoom = |app: &objc2_screen_capture_kit::SCRunningApplication| {
             let id = app.bundleIdentifier().to_string();
             id.eq_ignore_ascii_case("us.zoom.xos") || id.to_ascii_lowercase().starts_with("us.zoom.")
         };
         let mut allow_audio = true;
-        let (filter, w_pt, h_pt, scale): (Retained<SCContentFilter>, f64, f64, f64) = match target {
+        let (filter, width, height, scale) = match target {
             Target::Display(id) => {
                 let d = content.displays().iter().find(|d| d.displayID() == id).ok_or("This display is no longer available.")?;
                 // Leave Studio Record's own windows out of the picture (no
@@ -560,8 +688,18 @@ fn run_sck(ctx: &CaptureCtx, target: Target) -> Result<(), String> {
                 (f, fr.size.width, fr.size.height, 2.0)
             }
         };
+        Ok::<_, String>(SckSource { filter, width, height, scale, allow_audio })
+    })?;
+    run_sck_stream(ctx, source)
+}
+
+fn run_sck_stream(ctx: &CaptureCtx, source: SckSource) -> Result<(), String> {
+    let last_frame_ms = Arc::new(AtomicU64::new(0));
+    let epoch = Instant::now();
+    let (stream, _delegate, _queue) = autoreleasepool(|_| unsafe {
         let config = SCStreamConfiguration::new();
-        let (w, h) = fit(w_pt * scale, h_pt * scale, ctx.opts.max_width as f64 * 1.0, ctx.opts.max_height as f64 * 1.0);
+        let (w, h) = fit(source.width * source.scale, source.height * source.scale,
+            f64::from(ctx.opts.max_width), f64::from(ctx.opts.max_height));
         config.setWidth(w);
         config.setHeight(h);
         config.setPixelFormat(kCVPixelFormatType_32BGRA);
@@ -569,14 +707,14 @@ fn run_sck(ctx: &CaptureCtx, target: Target) -> Result<(), String> {
         config.setShowsCursor(true);
         config.setQueueDepth(5);
         config.setIgnoreShadowsSingleWindow(true);
-        let audio = ctx.opts.screen_audio.clone().filter(|_| allow_audio && screen_audio_supported());
+        let audio = ctx.opts.screen_audio.clone().filter(|_| source.allow_audio && screen_audio_supported());
         if audio.is_some() {
             config.setCapturesAudio(true);
             config.setExcludesCurrentProcessAudio(true);
             config.setSampleRate(SCREEN_RATE as isize);
             config.setChannelCount(SCREEN_CHANNELS as isize);
         }
-        let stream = SCStream::initWithFilter_configuration_delegate(SCStream::alloc(), &filter, &config, None);
+        let stream = SCStream::initWithFilter_configuration_delegate(SCStream::alloc(), &source.filter, &config, None);
         let delegate = SampleDelegate::create(DelegateIvars {
             slot: ctx.slot.clone(),
             fps: ctx.fps.clone(),
@@ -594,7 +732,7 @@ fn run_sck(ctx: &CaptureCtx, target: Target) -> Result<(), String> {
                 .addStreamOutput_type_sampleHandlerQueue_error(proto, SCStreamOutputType::Audio, Some(&queue))
                 .map_err(|e| e.localizedDescription().to_string())?;
         }
-        Ok::<_, String>((stream, delegate, queue, (w_pt, h_pt)))
+        Ok::<_, String>((stream, delegate, queue))
     })?;
 
     let (tx, rx) = std::sync::mpsc::channel::<Option<String>>();
@@ -608,8 +746,6 @@ fn run_sck(ctx: &CaptureCtx, target: Target) -> Result<(), String> {
         Ok(Some(e)) => return Err(e),
         Err(_) => return Err("Screen capture didn't start".into()),
     }
-    let _ = window_size;
-
     while !ctx.stopped() {
         std::thread::sleep(Duration::from_millis(200));
         let last = last_frame_ms.load(Ordering::Relaxed);

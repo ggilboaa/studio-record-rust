@@ -271,18 +271,24 @@ pub fn tile(ui: &mut Ui, t: &Tokens, size: egui::Vec2, icon: Icon, level: Option
     let icon_center = top - vec2(if level.is_some() { 7.0 * direction } else { 0.0 }, 0.0);
     icons::paint(p, Rect::from_center_size(icon_center, vec2(16.0, 16.0)), icon, fg);
     if let Some(level) = level {
-        let fill = ((20.0 * level.max(1e-5).log10() + 60.0) / 60.0).clamp(0.0, 1.0);
+        let sample = ((20.0 * level.max(1e-5).log10() + 60.0) / 60.0).clamp(0.0, 1.0);
+        let fill = if warn { 0.0 } else { ui.ctx().animate_value_with_time(resp.id.with("meter"), sample, 0.10) };
+        let spacing = if compact { 2.4 } else { 3.0 };
         for (index, scale) in [0.46, 0.73, 1.0, 0.61, 0.83].into_iter().enumerate() {
-            let x = top.x + direction * (3.0 + index as f32 * 3.0);
+            let x = top.x + direction * (2.5 + index as f32 * spacing);
             let bar_height = 2.0 + 12.0 * fill * scale;
             p.rect_filled(Rect::from_center_size(pos2(x, top.y), vec2(2.0, bar_height)), 1,
                 fg.gamma_multiply(if warn { 0.4 } else { 0.5 + fill * 0.5 }));
+        }
+        if warn && matches!(icon, Icon::Screen) {
+            p.line_segment([top + vec2(-13.0, 6.5), top + vec2(13.0, -6.5)], Stroke::new(1.8, fg));
         }
     }
     let cap_c = if on || warn { fg } else { t.text_secondary };
     if !compact {
         let clipped = p.with_clip_rect(r.shrink(2.0));
-        paint_text(&clipped, pos2(r.center().x, r.bottom() - 11.0), Align2::CENTER_CENTER, &i18n::tr(caption), font_medium(10.5), cap_c);
+        let font = if on && matches!(icon, Icon::Stop) { mono_medium(10.5) } else { font_semibold(10.5) };
+        paint_text(&clipped, pos2(r.center().x, r.bottom() - 11.0), Align2::CENTER_CENTER, &i18n::tr(caption), font, cap_c);
     }
     resp.accessible_name(i18n::tr(caption)).on_hover_tr(caption).on_hover_cursor(egui::CursorIcon::PointingHand)
 }
@@ -301,8 +307,8 @@ pub fn scene_tab(ui: &mut Ui, t: &Tokens, size: egui::Vec2, number: usize, name:
     } else {
         paint_text(&paint, pos2(rect.center().x, rect.top() + rect.height() * 0.30),
             Align2::CENTER_CENTER, &title, font_medium(10.0), color);
-        let mut job = text_job(name, font_semibold(12.0), color);
-        job.wrap.max_width = rect.width() - 10.0;
+        let mut job = text_job(name, font_semibold(11.0), color);
+        job.wrap.max_width = rect.width() - 8.0;
         job.wrap.max_rows = 1;
         job.wrap.break_anywhere = true;
         let galley = paint.layout_job(job);

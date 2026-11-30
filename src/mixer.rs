@@ -103,6 +103,10 @@ pub struct Overlay {
 }
 
 impl Overlay {
+    pub fn default_scene_placement() -> Self {
+        Self { x: 0.029, y: 0.94, width: 0.1645, shape: PipShape::Circle }
+    }
+
     pub fn from_settings(settings: &MixSettings) -> Self {
         let width = settings.pip_size.fraction()
             * if settings.pip_shape == PipShape::Circle { 0.75 } else { 1.0 };
@@ -151,7 +155,7 @@ pub fn default_scenes() -> Vec<Scene> {
     ].into_iter().map(|(name, layout)| Scene {
         name: name.into(),
         layout,
-        overlay: matches!(layout, Layout::Pip { .. }).then_some(Overlay { x: 0.96, y: 0.94, width: 0.18, shape: PipShape::Circle }),
+        overlay: matches!(layout, Layout::Pip { .. }).then(Overlay::default_scene_placement),
         window: None,
         link_url: None,
         overlay_hidden: false,
@@ -589,10 +593,12 @@ impl Painter {
                     let overlay = s.shared_overlay.or(overlay).unwrap_or_else(|| Overlay::from_settings(s));
                     let r = overlay.rect(wi, hi);
                     let mask = match overlay.shape {
-                        PipShape::Rounded | PipShape::Square => Mask::Rounded(r.h as f32 * 0.09),
+                        PipShape::Rounded => Mask::Rounded(r.h as f32 * 0.09),
+                        PipShape::Square => Mask::Rounded(r.h as f32 * 0.107),
                         PipShape::Circle => Mask::Circle,
                     };
                     shadow(out, w, h, r, mask);
+                    overlay_outline(out, w, h, r, mask);
                     self.draw(out, w, h, f, r, Fit::Cover, mirror_for(pip), mask);
                 }
             }
@@ -721,6 +727,30 @@ fn coverage(mask: Mask, x: f32, y: f32, w: f32, h: f32) -> f32 {
             let cy = y.clamp(r, h - r);
             let d = ((x - cx).powi(2) + (y - cy).powi(2)).sqrt();
             (r - d + 0.5).clamp(0.0, 1.0)
+        }
+    }
+}
+
+fn overlay_outline(out: &mut [u8], width: u32, height: u32, overlay: Rect, mask: Mask) {
+    let scale = (width as f32 * 3.0 / 912.0).max(1.0);
+    let margin = scale.ceil() as i32;
+    let width = width as i32;
+    let outer_mask = match mask {
+        Mask::Rounded(radius) => Mask::Rounded(radius + scale),
+        other => other,
+    };
+    for y in (overlay.y - margin).max(0)..(overlay.y + overlay.h + margin).min(height as i32) {
+        for x in (overlay.x - margin).max(0)..(overlay.x + overlay.w + margin).min(width) {
+            let (lx, ly) = ((x - overlay.x) as f32 + 0.5, (y - overlay.y) as f32 + 0.5);
+            let (w, h) = (overlay.w as f32, overlay.h as f32);
+            if coverage(mask, lx, ly, w, h) >= 1.0 {
+                continue;
+            }
+            let alpha = 0.92 * coverage(outer_mask, lx + scale, ly + scale, w + 2.0 * scale, h + 2.0 * scale);
+            let start = ((y * width + x) * 4) as usize;
+            for channel in &mut out[start..start + 3] {
+                *channel = (*channel as f32 * (1.0 - alpha) + 255.0 * alpha).round() as u8;
+            }
         }
     }
 }
