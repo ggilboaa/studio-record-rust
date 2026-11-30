@@ -41,6 +41,13 @@ pub enum Icon {
     MicOff,
     CameraOff,
     Live,
+    RecordOutline,
+    Keyboard,
+    Shield,
+    Accessibility,
+    Upload,
+    Unlock,
+    Speaker,
 }
 
 pub fn paint(p: &Painter, rect: Rect, icon: Icon, color: Color32) {
@@ -50,6 +57,33 @@ pub fn paint(p: &Painter, rect: Rect, icon: Icon, color: Color32) {
     let at = |x: f32, y: f32| pos2(c.x + (x - 10.0) * u, c.y + (y - 10.0) * u);
     let r = |x0: f32, y0: f32, x1: f32, y1: f32| Rect::from_min_max(at(x0, y0), at(x1, y1));
     match icon {
+        Icon::Upload => {
+            p.add(Shape::closed_line(vec![at(4.0, 1.5), at(12.0, 1.5), at(16.0, 5.5), at(16.0, 18.5), at(4.0, 18.5)], s));
+            p.add(Shape::line(vec![at(12.0, 1.5), at(12.0, 5.5), at(16.0, 5.5)], s));
+            p.line_segment([at(10.0, 15.5), at(10.0, 8.5)], s);
+            p.add(Shape::line(vec![at(7.0, 11.5), at(10.0, 8.5), at(13.0, 11.5)], s));
+        }
+        Icon::RecordOutline => {
+            p.circle_stroke(c, 8.0 * u, Stroke::new(1.7, color));
+            p.circle_filled(c, 3.6 * u, color);
+        }
+        Icon::Keyboard => {
+            p.rect_stroke(r(1.5, 4.0, 18.5, 16.0), 3.0 * u, s, egui::StrokeKind::Middle);
+            for x in [5.0, 8.3, 11.7, 15.0] {
+                p.circle_filled(at(x, 8.1), 0.9 * u, color);
+            }
+            p.line_segment([at(5.7, 12.0), at(14.3, 12.0)], s);
+        }
+        Icon::Shield => {
+            p.add(Shape::closed_line(vec![at(3.5, 3.0), at(16.5, 3.0), at(16.5, 10.5), at(14.8, 15.0), at(10.0, 18.0), at(5.2, 15.0), at(3.5, 10.5)], s));
+            p.add(Shape::line(vec![at(7.3, 10.0), at(9.2, 12.1), at(13.0, 7.8)], s));
+        }
+        Icon::Accessibility => {
+            p.circle_filled(at(10.0, 4.0), 1.7 * u, color);
+            p.line_segment([at(4.0, 8.0), at(16.0, 8.0)], s);
+            p.line_segment([at(10.0, 7.5), at(10.0, 12.0)], s);
+            p.add(Shape::line(vec![at(6.5, 16.5), at(10.0, 11.5), at(13.5, 16.5)], s));
+        }
         Icon::Camera => {
             p.rect_stroke(r(2.5, 5.5, 13.5, 14.5), 2.0 * u, s, egui::StrokeKind::Middle);
             p.add(Shape::closed_line(vec![at(13.5, 8.8), at(17.5, 6.5), at(17.5, 13.5), at(13.5, 11.2)], s));
@@ -81,9 +115,16 @@ pub fn paint(p: &Painter, rect: Rect, icon: Icon, color: Color32) {
             arc(p, c, 7.5 * u, -0.7, 0.7, s);
             arc(p, c, 7.5 * u, std::f32::consts::PI - 0.7, std::f32::consts::PI + 0.7, s);
         }
-        Icon::Lock => {
-            p.rect_stroke(r(5.0, 9.0, 15.0, 17.0), 2.0 * u, s, egui::StrokeKind::Middle);
-            arc(p, at(10.0, 8.5), 3.1 * u, std::f32::consts::PI, std::f32::consts::TAU, s);
+        Icon::Lock | Icon::Unlock => {
+            p.rect_filled(r(4.0, 9.5, 15.5, 17.5), 2.0 * u, color);
+            let opening = if icon == Icon::Unlock { 3.0 } else { 0.0 };
+            arc(p, at(9.8 + opening, 8.5), 3.8 * u, std::f32::consts::PI, std::f32::consts::TAU, s);
+            p.line_segment([at(13.6 + opening, 8.4), at(13.6 + opening, 10.4)], s);
+        }
+        Icon::Speaker => {
+            p.rect_filled(r(3.0, 7.1, 8.0, 12.9), 1.2 * u, color);
+            p.add(Shape::convex_polygon(vec![at(7.0, 7.5), at(13.0, 4.0), at(13.0, 16.0), at(7.0, 12.5)], color, Stroke::NONE));
+            arc(p, at(12.2, 10.0), 4.7 * u, -0.7, 0.7, s);
         }
         Icon::ChevronUp | Icon::ChevronDown => {
             let (outer, middle) = if icon == Icon::ChevronUp { (12.0, 7.0) } else { (7.0, 12.0) };
