@@ -234,6 +234,7 @@ static HE: &[(&str, &str)] = &[
     ("Search open windows", "חיפוש חלון"),
     ("Open windows", "חלונות פתוחים"),
     ("Drop an image, PDF or video here", "גרור לכאן תמונה, PDF או וידאו"),
+    ("Release to share", "שחרר כדי לשתף"),
     ("Browse files", "עיון בקבצים…"),
     ("Hide camera overlay", "הסתר שכבת מצלמה"),
     ("Stop broadcasting", "כבה שידור"),

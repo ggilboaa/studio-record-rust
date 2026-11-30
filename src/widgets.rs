@@ -240,9 +240,9 @@ pub fn meter(ui: &mut Ui, t: &Tokens, level: f32, width: f32) {
     p.rect_filled(fill, CornerRadius::same(3), c);
 }
 
-/// Control-panel tile: an icon (or big number) over a short caption.
+/// Control-panel tile with an optional audio meter beside the icon.
 /// `on` tints it with the accent (live / recording / selected).
-pub fn tile(ui: &mut Ui, t: &Tokens, size: egui::Vec2, icon: Option<Icon>, number: Option<&str>, caption: &str, on: bool, warn: bool) -> Response {
+pub fn tile(ui: &mut Ui, t: &Tokens, size: egui::Vec2, icon: Icon, level: Option<f32>, caption: &str, on: bool, warn: bool) -> Response {
     let (rect, resp) = ui.allocate_exact_size(size, Sense::click());
     let hovered = resp.hovered();
     let pressed = resp.is_pointer_button_down_on();
@@ -263,15 +263,23 @@ pub fn tile(ui: &mut Ui, t: &Tokens, size: egui::Vec2, icon: Option<Icon>, numbe
     } else {
         t.text_primary
     };
-    let compact = r.height() < 46.0;
+    let compact = rect.height() < 46.0;
+    let rtl = i18n::rtl();
+    let icon = if rtl { mirror_icon(icon) } else { icon };
+    let direction = if rtl { -1.0 } else { 1.0 };
     let top = pos2(r.center().x, if compact { r.center().y } else { r.top() + r.height() * 0.34 });
-    if let Some(n) = number {
-        p.text(top, Align2::CENTER_CENTER, n, font_semibold(18.0), fg);
-    } else if let Some(ic) = icon {
-        let ic = if crate::i18n::rtl() { mirror_icon(ic) } else { ic };
-        icons::paint(p, Rect::from_center_size(top, vec2(20.0, 20.0)), ic, fg);
+    let icon_center = top - vec2(if level.is_some() { 7.0 * direction } else { 0.0 }, 0.0);
+    icons::paint(p, Rect::from_center_size(icon_center, vec2(16.0, 16.0)), icon, fg);
+    if let Some(level) = level {
+        let fill = ((20.0 * level.max(1e-5).log10() + 60.0) / 60.0).clamp(0.0, 1.0);
+        for (index, scale) in [0.46, 0.73, 1.0, 0.61, 0.83].into_iter().enumerate() {
+            let x = top.x + direction * (3.0 + index as f32 * 3.0);
+            let bar_height = 2.0 + 12.0 * fill * scale;
+            p.rect_filled(Rect::from_center_size(pos2(x, top.y), vec2(2.0, bar_height)), 1,
+                fg.gamma_multiply(if warn { 0.4 } else { 0.5 + fill * 0.5 }));
+        }
     }
-    let cap_c = if on { t.accent } else { t.text_secondary };
+    let cap_c = if on || warn { fg } else { t.text_secondary };
     if !compact {
         let clipped = p.with_clip_rect(r.shrink(2.0));
         paint_text(&clipped, pos2(r.center().x, r.bottom() - 11.0), Align2::CENTER_CENTER, &i18n::tr(caption), font_medium(10.5), cap_c);
