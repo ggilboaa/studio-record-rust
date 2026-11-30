@@ -62,8 +62,8 @@ fn main() -> eframe::Result<()> {
     let mut viewport = egui::ViewportBuilder::default()
         .with_title("Studio Record")
         .with_app_id("studio-record")
-        .with_inner_size([1360.0, 860.0])
-        .with_min_inner_size([1040.0, 680.0]);
+        .with_inner_size([940.0, 653.0])
+        .with_min_inner_size([880.0, 560.0]);
     if checking {
         viewport = viewport.with_active(false);
         #[cfg(windows)]

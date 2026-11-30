@@ -108,7 +108,7 @@ impl Overlay {
             * if settings.pip_shape == PipShape::Circle { 0.75 } else { 1.0 };
         let height = match settings.pip_shape {
             PipShape::Rounded => width,
-            PipShape::Circle => width * 16.0 / 9.0,
+            PipShape::Square | PipShape::Circle => width * 16.0 / 9.0,
         };
         let x = 0.022 / (1.0 - width);
         let y = (0.022 * 16.0 / 9.0) / (1.0 - height);
@@ -125,7 +125,7 @@ impl Overlay {
         let width = ((w as f32 * self.width.clamp(0.05, 1.0)) as i32).clamp(1, w);
         let (width, height) = match self.shape {
             PipShape::Rounded => (width, (width * 9 / 16).clamp(1, h)),
-            PipShape::Circle => (width.min(h), width.min(h)),
+            PipShape::Square | PipShape::Circle => (width.min(h), width.min(h)),
         };
         Rect {
             x: (self.x.clamp(0.0, 1.0) * (w - width) as f32).round() as i32,
@@ -188,6 +188,7 @@ impl PipSize {
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum PipShape {
     Rounded,
+    Square,
     Circle,
 }
 
@@ -588,7 +589,7 @@ impl Painter {
                     let overlay = s.shared_overlay.or(overlay).unwrap_or_else(|| Overlay::from_settings(s));
                     let r = overlay.rect(wi, hi);
                     let mask = match overlay.shape {
-                        PipShape::Rounded => Mask::Rounded(r.h as f32 * 0.09),
+                        PipShape::Rounded | PipShape::Square => Mask::Rounded(r.h as f32 * 0.09),
                         PipShape::Circle => Mask::Circle,
                     };
                     shadow(out, w, h, r, mask);

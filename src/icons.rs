@@ -22,6 +22,7 @@ pub enum Icon {
     ChevronDown,
     CameraLock,
     Circle,
+    Square,
     Folder,
     Sun,
     Moon,
@@ -92,6 +93,9 @@ pub fn paint(p: &Painter, rect: Rect, icon: Icon, color: Color32) {
             p.rect_stroke(r(2.5, 6.0, 13.0, 14.5), 2.0 * u, s, egui::StrokeKind::Middle);
             p.rect_filled(r(11.5, 11.0, 18.5, 17.0), 1.5 * u, color);
             arc(p, at(15.0, 10.4), 2.1 * u, std::f32::consts::PI, std::f32::consts::TAU, s);
+        }
+        Icon::Square => {
+            p.rect_stroke(r(4.0, 4.0, 16.0, 16.0), 3.0 * u, s, egui::StrokeKind::Inside);
         }
         Icon::Circle => {
             p.circle_stroke(c, 6.0 * u, s);

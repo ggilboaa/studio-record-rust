@@ -132,6 +132,16 @@ pub fn icon_button(ui: &mut Ui, t: &Tokens, icon: Icon, tooltip: &str, active: b
     resp.accessible_name(i18n::tr(tooltip)).on_hover_tr(tooltip).on_hover_cursor(egui::CursorIcon::PointingHand)
 }
 
+pub fn source_button(ui: &mut Ui, t: &Tokens, icon: Icon, label: &str, active: bool) -> Response {
+    let (rect, response) = ui.allocate_exact_size(vec2(26.0, 26.0), Sense::click());
+    let painter = ui.painter();
+    painter.rect(rect, 6, if active { t.accent_soft } else { t.bg_surface },
+        Stroke::new(1.0, if active { t.accent.gamma_multiply(0.42) } else { t.border_subtle }), StrokeKind::Inside);
+    icons::paint(painter, Rect::from_center_size(rect.center(), vec2(15.0, 15.0)), icon,
+        if active { t.accent } else { t.text_secondary });
+    response.accessible_name(i18n::tr(label)).on_hover_tr(label).on_hover_cursor(egui::CursorIcon::PointingHand)
+}
+
 /// iOS-style switch. Returns true when toggled.
 pub fn switch(ui: &mut Ui, t: &Tokens, on: &mut bool) -> Response {
     let (rect, mut resp) = ui.allocate_exact_size(vec2(36.0, 20.0), Sense::click());
@@ -245,7 +255,7 @@ pub fn tile(ui: &mut Ui, t: &Tokens, size: egui::Vec2, icon: Option<Icon>, numbe
     } else {
         (if hovered { t.bg_elevated } else { t.bg_surface }, Stroke::new(1.0, if hovered { t.border_strong } else { t.border_subtle }))
     };
-    p.rect(r, CornerRadius::same(theme::R), fill, stroke, StrokeKind::Inside);
+    p.rect(r, CornerRadius::same(8), fill, stroke, StrokeKind::Inside);
     let fg = if on {
         t.accent
     } else if warn {
@@ -254,7 +264,7 @@ pub fn tile(ui: &mut Ui, t: &Tokens, size: egui::Vec2, icon: Option<Icon>, numbe
         t.text_primary
     };
     let compact = r.height() < 46.0;
-    let top = pos2(r.center().x, if compact { r.center().y } else { r.top() + r.height() * 0.40 });
+    let top = pos2(r.center().x, if compact { r.center().y } else { r.top() + r.height() * 0.34 });
     if let Some(n) = number {
         p.text(top, Align2::CENTER_CENTER, n, font_semibold(18.0), fg);
     } else if let Some(ic) = icon {
@@ -276,7 +286,7 @@ pub fn scene_tab(ui: &mut Ui, t: &Tokens, size: egui::Vec2, number: usize, name:
         paint.rect(rect, R_SM, if active { t.bg_elevated } else { t.hover_tint },
             Stroke::new(1.0, if active { t.border_default } else { Color32::TRANSPARENT }), StrokeKind::Inside);
     }
-    let title = i18n::trf("Scene {}", &[&number]);
+    let title = number.to_string();
     let color = if active { t.accent } else { t.text_secondary };
     if compact {
         paint_text(&paint, rect.center(), Align2::CENTER_CENTER, &number.to_string(), font_semibold(14.0), color);
