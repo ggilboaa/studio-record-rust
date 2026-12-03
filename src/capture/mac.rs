@@ -600,21 +600,19 @@ pub fn list_windows() -> Vec<DeviceInfo> {
             if f.size.width < 160.0 || f.size.height < 100.0 {
                 continue;
             }
-            let app = w.owningApplication();
-            if app.as_ref().is_some_and(|a| a.processID() == me) {
+            let Some(app) = w.owningApplication() else {
+                continue;
+            };
+            let app_name = app.applicationName().to_string();
+            let bundle_id = app.bundleIdentifier().to_string();
+            if app.processID() == me || is_system_window_owner(&bundle_id, &app_name) {
                 continue;
             }
-            if let Some(owner) = &app {
-                owners.insert(w.windowID(), owner.processID());
-            }
-            let app_name = app.map(|a| a.applicationName().to_string()).unwrap_or_default();
             let title = w.title().map(|t| t.to_string()).unwrap_or_default();
             if app_name.is_empty() && title.is_empty() {
                 continue;
             }
-            if ["Window Server", "Dock", "Control Center", "Notification Center", "Wallpaper"].contains(&app_name.as_str()) {
-                continue;
-            }
+            owners.insert(w.windowID(), app.processID());
             let name = if title.is_empty() { app_name.clone() } else { title.clone() };
             out.push(DeviceInfo {
                 id: format!("window:{}", w.windowID()),
@@ -627,6 +625,16 @@ pub fn list_windows() -> Vec<DeviceInfo> {
     });
     *WINDOW_OWNERS.get_or_init(Default::default).lock() = owners;
     out
+}
+
+fn is_system_window_owner(bundle_id: &str, app_name: &str) -> bool {
+    matches!(bundle_id.to_ascii_lowercase().as_str(),
+        "com.apple.windowserver" | "com.apple.dock" | "com.apple.controlcenter" |
+        "com.apple.notificationcenterui" | "com.apple.wallpaper.agent" |
+        "com.apple.systemuiserver" | "com.apple.loginwindow" |
+        "com.apple.screensaver.engine" | "com.apple.spotlight")
+        || ["Window Server", "Dock", "Control Center", "Notification Center", "Wallpaper", "SystemUIServer"]
+            .contains(&app_name)
 }
 
 fn truncate(s: &str, n: usize) -> String {
