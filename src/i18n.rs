@@ -378,6 +378,7 @@ static HE: &[(&str, &str)] = &[
     ("Load", "טען"),
     ("Show this page in the Link scenes", "להציג את הדף בסצנות הקישור"),
     ("Reload the page", "רענון הדף"),
+    ("Edit link", "עריכת קישור"),
     ("Previous page", "הדף הקודם"),
     ("Next page", "הדף הבא"),
     ("Show the page to click, scroll or sign in", "להציג את הדף כדי ללחוץ, לגלול או להתחבר"),

@@ -1627,13 +1627,12 @@ impl StudioApp {
                     .stroke(Stroke::new(1.0, Color32::from_black_alpha(16)))
                     .show(ui, |ui| ui.allocate_ui_with_layout(vec2(source_width - 2.0, 28.0), panel_direction(), |ui| {
                         ui.spacing_mut().item_spacing.x = 3.0;
-                        let (icon, paste) = ui.allocate_exact_size(vec2(21.0, 24.0), Sense::click());
+                        let (icon, edit) = ui.allocate_exact_size(vec2(21.0, 24.0), Sense::click());
                         icons::paint(ui.painter(), icon.shrink(4.0), Icon::Link, t.text_secondary);
                         let address = ui.add_sized([source_width - 57.0, 24.0], egui::TextEdit::singleline(&mut self.link_input)
                             .frame(egui::Frame::NONE).hint_text(widgets::Txt::new("Paste a link")).align(Align2::LEFT_CENTER));
-                        if paste.on_hover_tr("Paste a link").clicked() {
+                        if edit.on_hover_tr("Edit link").clicked() {
                             address.request_focus();
-                            ui.ctx().send_viewport_cmd(egui::ViewportCommand::RequestPaste);
                         }
                         link_paste_menu(&address);
                         let reload = widgets::button(ui, t, Variant::Ghost, Some(Icon::Refresh), "", None, Some(24.0), 26.0)
@@ -1641,8 +1640,7 @@ impl StudioApp {
                         (address, reload.clicked())
                     }).inner).inner;
                 let enter = address.lost_focus() && ui.input(|input| input.key_pressed(egui::Key::Enter));
-                let pasted = address.changed() && ui.input(|input| input.events.iter().any(|event| matches!(event, egui::Event::Paste(_))));
-                if reload || enter || pasted {
+                if reload || enter {
                     let value = self.link_input.clone();
                     if let Some(page) = &self.link {
                         if page.url == value && page.error.lock().is_none() {

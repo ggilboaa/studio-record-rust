@@ -148,6 +148,7 @@ mod mac {
                     "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/18.0 Safari/605.1.15",
                 )));
                 window.setContentView(Some(&web));
+                window.setContentAspectRatio(NSSize::new(PAGE_W, PAGE_H));
                 // Parked off-screen until "Show page" — it keeps rendering.
                 window.setFrameOrigin(NSPoint::new(-30000.0, -30000.0));
                 window.orderBack(None);
@@ -213,19 +214,34 @@ mod mac {
             unsafe { self.web.reload() };
         }
 
-        /// Next slide: a real Right-arrow key press inside the page.
         pub fn next(&self) {
-            self.key(124, '\u{F703}');
+            self.navigate_slide(true);
         }
-        /// Previous slide: Left arrow.
         pub fn prev(&self) {
-            self.key(123, '\u{F702}');
+            self.navigate_slide(false);
         }
 
-        fn key(&self, code: u16, ch: char) {
+        fn navigate_slide(&self, forward: bool) {
+            let web = self.web.clone();
+            let window = self.window.clone();
+            let fallback_rtl = crate::i18n::rtl();
+            let done = block2::RcBlock::new(move |result: *mut AnyObject, _: *mut NSError| {
+                let rtl = if result.is_null() {
+                    fallback_rtl
+                } else {
+                    unsafe { (&*result.cast::<NSString>()).to_string() == "rtl" }
+                };
+                let (code, ch) = if forward != rtl { (124, '\u{F703}') } else { (123, '\u{F702}') };
+                Self::key(&web, &window, code, ch);
+            });
+            let direction = NSString::from_str("getComputedStyle(document.body || document.documentElement).direction");
+            unsafe { self.web.evaluateJavaScript_completionHandler(&direction, Some(&done)) };
+        }
+
+        fn key(web: &WKWebView, window: &NSWindow, code: u16, ch: char) {
             let chars = NSString::from_str(&ch.to_string());
-            let wn = self.window.windowNumber();
-            self.window.makeFirstResponder(Some(&self.web));
+            let wn = window.windowNumber();
+            window.makeFirstResponder(Some(web));
             for ty in [NSEventType::KeyDown, NSEventType::KeyUp] {
                 let ev = NSEvent::keyEventWithType_location_modifierFlags_timestamp_windowNumber_context_characters_charactersIgnoringModifiers_isARepeat_keyCode(
                     ty,
@@ -241,9 +257,9 @@ mod mac {
                 );
                 if let Some(ev) = ev {
                     if ty == NSEventType::KeyDown {
-                        self.web.keyDown(&ev);
+                        web.keyDown(&ev);
                     } else {
-                        self.web.keyUp(&ev);
+                        web.keyUp(&ev);
                     }
                 }
             }
@@ -264,6 +280,7 @@ mod mac {
                     #[allow(deprecated)]
                     app.activateIgnoringOtherApps(true);
                 } else {
+                    self.window.setContentSize(NSSize::new(PAGE_W, PAGE_H));
                     self.window.setFrameOrigin(NSPoint::new(-30000.0, -30000.0));
                     self.window.orderBack(None);
                 }
