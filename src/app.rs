@@ -1519,7 +1519,7 @@ impl eframe::App for StudioApp {
 
 impl StudioApp {
     fn docked_panel(&mut self, ui: &mut Ui, t: &Tokens) -> Rect {
-        let height = self.s.panel_height.clamp(32.0, 56.0);
+        let height = 56.0;
         let preview = studio_preview_rect(ui.available_rect_before_wrap(), height + 64.0);
         let reveal = ui.ctx().animate_bool(egui::Id::unique("scene-controls-reveal"), self.scene_controls_open);
         egui::Panel::bottom("transport")
@@ -1627,10 +1627,15 @@ impl StudioApp {
                     .stroke(Stroke::new(1.0, Color32::from_black_alpha(16)))
                     .show(ui, |ui| ui.allocate_ui_with_layout(vec2(source_width - 2.0, 28.0), panel_direction(), |ui| {
                         ui.spacing_mut().item_spacing.x = 3.0;
-                        let (icon, _) = ui.allocate_exact_size(vec2(21.0, 24.0), Sense::hover());
+                        let (icon, paste) = ui.allocate_exact_size(vec2(21.0, 24.0), Sense::click());
                         icons::paint(ui.painter(), icon.shrink(4.0), Icon::Link, t.text_secondary);
                         let address = ui.add_sized([source_width - 57.0, 24.0], egui::TextEdit::singleline(&mut self.link_input)
                             .frame(egui::Frame::NONE).hint_text(widgets::Txt::new("Paste a link")).align(Align2::LEFT_CENTER));
+                        if paste.on_hover_tr("Paste a link").clicked() {
+                            address.request_focus();
+                            ui.ctx().send_viewport_cmd(egui::ViewportCommand::RequestPaste);
+                        }
+                        link_paste_menu(&address);
                         let reload = widgets::button(ui, t, Variant::Ghost, Some(Icon::Refresh), "", None, Some(24.0), 26.0)
                             .on_hover_tr("Reload the page").accessible_name(tr("Reload the page"));
                         (address, reload.clicked())
@@ -2097,6 +2102,7 @@ impl StudioApp {
                 .align(field_align)
                 .desired_width(inner.width());
             let resp = ui.put(inner, te);
+            link_paste_menu(&resp);
             let enter = resp.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
             let load = widgets::button(ui, t, Variant::Outline, None, "Load", None, Some(84.0), h).on_hover_tr("Show this page in the Link scenes");
             if enter || load.clicked() {
@@ -4123,10 +4129,10 @@ impl StudioApp {
                 #[cfg(target_os = "macos")]
                 decorate_panel(ui, &tr("Studio Record — Control panel"), self.s.panel_opacity);
                 let grip_x = if rtl { panel.right() - 7.0 } else { panel.left() + 7.0 };
-                let grip = Rect::from_center_size(pos2(grip_x, panel.top() + controls_height / 2.0), vec2(14.0, 28.0));
+                let grip = Rect::from_center_size(pos2(grip_x, panel.top() + controls_height / 2.0), vec2(20.0, controls_height));
                 let drag = ui.interact(grip, ui.scope_id().with("floating-move"), Sense::drag())
                     .on_hover_cursor(egui::CursorIcon::Grab).on_hover_tr("Move the control panel");
-                if drag.drag_started() {
+                if drag.is_pointer_button_down_on() && ui.input(|i| i.pointer.primary_pressed()) {
                     ui.ctx().send_viewport_cmd(egui::ViewportCommand::StartDrag);
                 }
                 for x in [-2.0, 2.0] {
@@ -4145,11 +4151,14 @@ impl StudioApp {
                     ui.add_enabled_ui(!self.panel_locked, |ui| self.scene_controls(ui, t));
                 }
                 let center = panel.center_bottom() + vec2(0.0, 3.0);
-                let handle = Rect::from_center_size(center, vec2(60.0, 10.0));
+                let handle = Rect::from_center_size(center, vec2(90.0, 14.0));
                 let id = ui.scope_id().with("floating-height");
-                let resize = ui.interact(handle, id, Sense::drag())
+                let resize = ui.interact(handle, id, Sense::click_and_drag())
                     .on_hover_cursor(egui::CursorIcon::ResizeVertical).on_hover_tr("Change panel height");
                 ui.painter().rect_filled(Rect::from_center_size(center, vec2(34.0, 4.0)), 2, Color32::from_rgb(209, 209, 212));
+                if resize.double_clicked() {
+                    self.s.panel_height = if controls_height < 46.0 { 56.0 } else { 32.0 };
+                }
                 if resize.drag_started() {
                     let origin = ui.input(|input| input.pointer.press_origin()).unwrap_or(center);
                     ui.data_mut(|data| data.insert_temp(id, (origin.y, self.s.panel_height)));
@@ -4183,7 +4192,7 @@ impl StudioApp {
         ui.spacing_mut().item_spacing.y = 0.0;
         let locked = self.panel_locked;
         let root = ui.ctx().clone();
-        let height = self.s.panel_height.clamp(32.0, 56.0);
+        let height = if floating { self.s.panel_height.clamp(32.0, 56.0) } else { 56.0 };
         let fixed = self.s.panel_buttons.iter().enumerate().filter(|(_, on)| **on)
             .map(|(index, _)| transport_width(index, height, self.recording.is_some()) + 5.0).sum::<f32>();
         let width = ui.available_width();
@@ -4199,7 +4208,7 @@ impl StudioApp {
             ui.spacing_mut().item_spacing.x = 7.0;
             ui.scope(|ui| {
                 ui.spacing_mut().item_spacing.x = 5.0;
-                self.transport_buttons(ui, t, 0..3, locked);
+                self.transport_buttons(ui, t, 0..3, locked, height);
             });
             panel_divider(ui, t, height);
             ui.add_enabled_ui(!locked, |ui| {
@@ -4208,13 +4217,13 @@ impl StudioApp {
             panel_divider(ui, t, height);
             ui.scope(|ui| {
                 ui.spacing_mut().item_spacing.x = 5.0;
-                self.transport_buttons(ui, t, 3..6, locked);
+                self.transport_buttons(ui, t, 3..6, locked, height);
             });
             if self.s.panel_buttons[6..].iter().any(|on| *on) {
                 panel_divider(ui, t, height);
                 ui.scope(|ui| {
                     ui.spacing_mut().item_spacing.x = 5.0;
-                    self.transport_buttons(ui, t, 6..PANEL_BUTTONS.len(), locked);
+                    self.transport_buttons(ui, t, 6..PANEL_BUTTONS.len(), locked, height);
                 });
             }
             let utility_width = if floating { 94.0 } else { 100.0 };
@@ -4303,7 +4312,7 @@ impl StudioApp {
         }
     }
 
-    fn transport_buttons(&mut self, ui: &mut Ui, t: &Tokens, range: std::ops::Range<usize>, locked: bool) {
+    fn transport_buttons(&mut self, ui: &mut Ui, t: &Tokens, range: std::ops::Range<usize>, locked: bool, height: f32) {
         let rec = self.recording.as_ref();
         let elapsed = rec.map(|r| r.elapsed().as_secs());
         let record_label = elapsed.map(|s| format!("{:02}:{:02}:{:02}", s / 3600, s / 60 % 60, s % 60))
@@ -4362,7 +4371,6 @@ impl StudioApp {
             } else if (3..=5).contains(&index) {
                 colors.text_primary = Color32::from_rgb(36, 161, 72);
             }
-            let height = self.s.panel_height.clamp(32.0, 56.0);
             let width = transport_width(index, height, elapsed.is_some());
             let level = match index {
                 3 | 4 if hold || warning => Some(0.0),
@@ -4799,6 +4807,16 @@ fn studio_preview_rect(mut stage: Rect, panel_height: f32) -> Rect {
     stage.max.y = (stage.max.y - panel_height - 12.0).max(stage.min.y);
     let width = stage.width().min(stage.height() * 16.0 / 9.0);
     Rect::from_center_size(stage.center(), vec2(width, width * 9.0 / 16.0))
+}
+
+fn link_paste_menu(field: &egui::Response) {
+    field.context_menu(|ui| {
+        if ui.button(tr("Paste a link")).clicked() {
+            ui.close();
+            field.request_focus();
+            ui.ctx().send_viewport_cmd(egui::ViewportCommand::RequestPaste);
+        }
+    });
 }
 
 fn floating_panel_width(height: f32, scenes: usize, buttons: &[bool; 9], available: f32) -> f32 {
