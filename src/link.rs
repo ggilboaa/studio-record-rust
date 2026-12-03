@@ -15,8 +15,8 @@ use crate::frame::{FpsMeter, FrameSlot};
 use parking_lot::Mutex;
 use std::sync::Arc;
 
-pub const PAGE_W: f64 = 1280.0;
-pub const PAGE_H: f64 = 720.0;
+pub const PAGE_W: f64 = 1920.0;
+pub const PAGE_H: f64 = 1080.0;
 
 pub fn normalize_url(s: &str) -> Option<String> {
     let s = s.trim();
@@ -44,7 +44,7 @@ mod mac {
     use objc2::runtime::AnyObject;
     use objc2::{msg_send, sel, MainThreadMarker, MainThreadOnly};
     use objc2_app_kit::{NSBackingStoreType, NSEvent, NSEventModifierFlags, NSEventType, NSImage, NSWindow, NSWindowStyleMask};
-    use objc2_foundation::{NSError, NSPoint, NSRect, NSSize, NSString, NSURLRequest, NSURL};
+    use objc2_foundation::{NSError, NSNumber, NSPoint, NSRect, NSSize, NSString, NSURLRequest, NSURL};
     use objc2_web_kit::{WKInactiveSchedulingPolicy, WKSnapshotConfiguration, WKWebView, WKWebViewConfiguration};
     use std::ffi::c_void;
     use std::sync::atomic::{AtomicBool, Ordering};
@@ -120,6 +120,7 @@ mod mac {
         pending: Arc<AtomicBool>,
         last_snap: Instant,
         shown: bool,
+        output_width: u32,
         pub url: String,
         pub max_width: u32,
         pub error: Arc<Mutex<Option<String>>>,
@@ -169,6 +170,7 @@ mod mac {
                     shown: false,
                     url: String::new(),
                     max_width: 1920,
+                    output_width: 1920,
                     error,
                 }
             }
@@ -280,16 +282,27 @@ mod mac {
                     #[allow(deprecated)]
                     app.activateIgnoringOtherApps(true);
                 } else {
-                    self.window.setContentSize(NSSize::new(PAGE_W, PAGE_H));
+                    self.resize_capture_viewport();
                     self.window.setFrameOrigin(NSPoint::new(-30000.0, -30000.0));
                     self.window.orderBack(None);
                 }
             }
         }
 
+        fn resize_capture_viewport(&self) {
+            let width = PAGE_W.max(f64::from(self.max_width));
+            self.window.setContentSize(NSSize::new(width, width * PAGE_H / PAGE_W));
+        }
+
         /// Call every UI frame (main thread): takes a fresh picture of the
         /// page when the previous one has arrived.
         pub fn tick(&mut self) {
+            if self.output_width != self.max_width {
+                self.output_width = self.max_width;
+                if !self.shown {
+                    self.resize_capture_viewport();
+                }
+            }
             // The close button only hides the window: park it again.
             if self.shown && !self.window.isVisible() {
                 self.set_shown(false);
@@ -306,16 +319,16 @@ mod mac {
             let slot = self.slot.clone();
             let pending = self.pending.clone();
             let fps = self.fps.clone();
-            let maxw = self.max_width as f64;
             unsafe {
                 let cfg = WKSnapshotConfiguration::new(MainThreadMarker::from(&*self.window));
-                // Capture the whole viewport at its native scale. Resize the
-                // resulting bitmap uniformly in image_to_frame.
+                // Ask WebKit to render at the viewport width, in points.
+                // The mixer handles any conversion to the output dimensions.
                 let bounds: NSRect = msg_send![&*self.web, bounds];
                 cfg.setRect(bounds);
+                cfg.setSnapshotWidth(Some(&NSNumber::new_f64(bounds.size.width)));
                 let block = block2::RcBlock::new(move |img: *mut NSImage, _err: *mut NSError| {
                     if let Some(img) = img.as_ref() {
-                        if let Some(f) = image_to_frame(img, maxw as usize) {
+                        if let Some(f) = image_to_frame(img) {
                             slot.put(f);
                             fps.lock().tick();
                         }
@@ -333,15 +346,13 @@ mod mac {
         }
     }
 
-    unsafe fn image_to_frame(img: &NSImage, max_w: usize) -> Option<crate::frame::Frame> {
+    unsafe fn image_to_frame(img: &NSImage) -> Option<crate::frame::Frame> {
         let cg = img.CGImageForProposedRect_context_hints(std::ptr::null_mut(), None, None)?;
         let p = &*cg as *const _ as *const c_void;
-        let (sw, sh) = (CGImageGetWidth(p), CGImageGetHeight(p));
-        if sw == 0 || sh == 0 {
+        let (w, h) = (CGImageGetWidth(p), CGImageGetHeight(p));
+        if w == 0 || h == 0 {
             return None;
         }
-        let k = (max_w as f64 / sw as f64).min(1.0);
-        let (w, h) = (((sw as f64 * k) as usize).max(1), ((sh as f64 * k) as usize).max(1));
         let mut data = vec![0u8; w * h * 4];
         let cs = CGColorSpaceCreateDeviceRGB();
         // RGBA, premultiplied alpha, big-endian byte order.

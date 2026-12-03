@@ -394,7 +394,7 @@ impl Mixer {
                         pixel[3] = 255;
                     }
                     painter.draw(&mut buf.data, w, h, &card, Rect { x: 0, y: 0, w: w as i32, h: h as i32 },
-                        Fit::Contain, false, Mask::None);
+                        Fit::Contain, false, Mask::None, Role::Link);
                 } else {
                     match &held {
                         Some(src) => buf.data.copy_from_slice(&src.data),
@@ -581,13 +581,13 @@ impl Painter {
         match layout {
             Layout::Full(r) => {
                 if let Some(f) = frames.get(&r) {
-                    self.draw(out, w, h, f, Rect { x: 0, y: 0, w: wi, h: hi }, fit_for(r), mirror_for(r), Mask::None);
+                    self.draw(out, w, h, f, Rect { x: 0, y: 0, w: wi, h: hi }, fit_for(r), mirror_for(r), Mask::None, r);
                 }
             }
             Layout::Pip { main, pip } => {
                 let main_frame = frames.get(&main);
                 if let Some(f) = main_frame {
-                    self.draw(out, w, h, f, Rect { x: 0, y: 0, w: wi, h: hi }, fit_for(main), mirror_for(main), Mask::None);
+                    self.draw(out, w, h, f, Rect { x: 0, y: 0, w: wi, h: hi }, fit_for(main), mirror_for(main), Mask::None, main);
                 }
                 if let Some(f) = frames.get(&pip) {
                     let overlay = s.shared_overlay.or(overlay).unwrap_or_else(|| Overlay::from_settings(s));
@@ -599,7 +599,7 @@ impl Painter {
                     };
                     shadow(out, w, h, r, mask);
                     overlay_outline(out, w, h, r, mask);
-                    self.draw(out, w, h, f, r, Fit::Cover, mirror_for(pip), mask);
+                    self.draw(out, w, h, f, r, Fit::Cover, mirror_for(pip), mask, pip);
                 }
             }
             Layout::Split { left, right } => {
@@ -611,21 +611,21 @@ impl Painter {
                     let fit = fit_for(left);
                     let r = if fit == Fit::Contain { contain_rect(f, lr) } else { lr };
                     shadow(out, w, h, r, Mask::Rounded(pad as f32 * 0.6));
-                    self.draw(out, w, h, f, r, fit, mirror_for(left), Mask::Rounded(pad as f32 * 0.6));
+                    self.draw(out, w, h, f, r, fit, mirror_for(left), Mask::Rounded(pad as f32 * 0.6), left);
                 }
                 if let Some(f) = frames.get(&right) {
                     // A portrait-ish card for the face, vertically centred.
                     let rh = ((rw as f32) * 1.25).min((hi - pad * 2) as f32) as i32;
                     let rr = Rect { x: pad * 2 + lw, y: (hi - rh) / 2, w: rw, h: rh };
                     shadow(out, w, h, rr, Mask::Rounded(pad as f32 * 0.6));
-                    self.draw(out, w, h, f, rr, fit_for(right), mirror_for(right), Mask::Rounded(pad as f32 * 0.6));
+                    self.draw(out, w, h, f, rr, fit_for(right), mirror_for(right), Mask::Rounded(pad as f32 * 0.6), right);
                 }
             }
         }
     }
 
     #[allow(clippy::too_many_arguments)]
-    fn draw(&mut self, out: &mut [u8], ow: u32, oh: u32, f: &Frame, rect: Rect, fit: Fit, mirror: bool, mask: Mask) {
+    fn draw(&mut self, out: &mut [u8], ow: u32, oh: u32, f: &Frame, rect: Rect, fit: Fit, mirror: bool, mask: Mask, role: Role) {
         if f.width == 0 || f.height == 0 || rect.w <= 0 || rect.h <= 0 {
             return;
         }
@@ -655,8 +655,9 @@ impl Painter {
             self.scratch.resize(need, 0);
             let Ok(src) = ImageRef::new(f.width, f.height, &f.data, PixelType::U8x4) else { return };
             let Ok(mut dimg) = Image::from_slice_u8(dw, dh, &mut self.scratch, PixelType::U8x4) else { return };
+            let filter = if role == Role::Link { FilterType::Lanczos3 } else { FilterType::Bilinear };
             let opts = ResizeOptions::new()
-                .resize_alg(ResizeAlg::Convolution(FilterType::Bilinear))
+                .resize_alg(ResizeAlg::Convolution(filter))
                 .use_alpha(false)
                 .crop(crop.0, crop.1, crop.2, crop.3);
             if self.resizer.resize(&src, &mut dimg, &opts).is_err() {

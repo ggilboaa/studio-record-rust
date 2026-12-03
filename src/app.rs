@@ -1170,6 +1170,7 @@ impl StudioApp {
         }
         self.update_mic_meter();
         if let Some(l) = &mut self.link {
+            l.max_width = self.s.mix.size.dims().0;
             l.tick();
         }
         self.s.active_scene = self.mixer.active();
