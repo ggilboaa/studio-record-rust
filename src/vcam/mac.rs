@@ -163,6 +163,7 @@ pub fn list_sinks() -> Vec<Sink> {
             out.push(Sink { name: get_name(dev), device: dev, stream: *stream });
         }
     }
+    out.sort_by_key(|sink| sink.name != "Studio Record");
     out
 }
 

@@ -26,7 +26,16 @@ fi
 if [ -z "$SIGN_IDENTITY" ]; then
   SIGN_IDENTITY=$(security find-identity -v -p codesigning 2>/dev/null | grep -m1 "Apple Development" | sed -E 's/.*"(.*)"/\1/')
 fi
-if [ -n "$SIGN_IDENTITY" ]; then
+if [ -z "$SIGN_IDENTITY" ] && security find-identity -p codesigning | grep -q '"Studio Record Local Development"'; then
+  SIGN_IDENTITY="Studio Record Local Development"
+fi
+if [ "$SIGN_IDENTITY" = "Studio Record Local Development" ]; then
+  /usr/libexec/PlistBuddy -c "Set :CFBundleIdentifier org.studiorecord.desktop.development" "$APP/Contents/Info.plist"
+  /usr/libexec/PlistBuddy -c "Set :CFBundleDisplayName Studio Record Development" "$APP/Contents/Info.plist"
+  /usr/libexec/PlistBuddy -c "Set :CFBundleName Studio Record Development" "$APP/Contents/Info.plist"
+  codesign --force --timestamp=none --sign "$SIGN_IDENTITY" "$APP"
+  codesign --verify --deep --strict "$APP"
+elif [ -n "$SIGN_IDENTITY" ]; then
   codesign --force --options runtime "${SIGN_TIMESTAMP:---timestamp=none}" --entitlements packaging/macos/entitlements.plist --sign "$SIGN_IDENTITY" "$APP"
   echo "Signed with a stable identity — permission approvals will stick across updates."
 else

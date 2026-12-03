@@ -70,7 +70,49 @@ mod mac {
         h: f64,
     }
 
+    use objc2::{DefinedClass, define_class};
+    use objc2_foundation::{NSObject, NSObjectProtocol};
+    use objc2_web_kit::{WKNavigation, WKNavigationDelegate};
+
+    struct NavigationState {
+        ready: AtomicBool,
+        error: Arc<Mutex<Option<String>>>,
+    }
+
+    define_class!(
+        #[unsafe(super(NSObject))]
+        #[thread_kind = MainThreadOnly]
+        #[ivars = NavigationState]
+        struct PageObserver;
+        unsafe impl NSObjectProtocol for PageObserver {}
+        unsafe impl WKNavigationDelegate for PageObserver {
+            #[unsafe(method(webView:didCommitNavigation:))]
+            unsafe fn committed(&self, _view: &WKWebView, _nav: Option<&WKNavigation>) {
+                *self.ivars().error.lock() = None;
+                self.ivars().ready.store(true, Ordering::Relaxed);
+            }
+            #[unsafe(method(webView:didFailProvisionalNavigation:withError:))]
+            unsafe fn failed_to_open(&self, _view: &WKWebView, _nav: Option<&WKNavigation>, error: &NSError) {
+                self.fail(error);
+            }
+            #[unsafe(method(webView:didFailNavigation:withError:))]
+            unsafe fn failed_to_load(&self, _view: &WKWebView, _nav: Option<&WKNavigation>, error: &NSError) {
+                self.fail(error);
+            }
+        }
+    );
+
+    impl PageObserver {
+        fn fail(&self, error: &NSError) {
+            if error.code() != -999 { // WebKit cancels the old request when navigating again.
+                self.ivars().ready.store(false, Ordering::Relaxed);
+                *self.ivars().error.lock() = Some(error.localizedDescription().to_string());
+            }
+        }
+    }
+
     pub struct LinkPage {
+        observer: Retained<PageObserver>,
         window: Retained<NSWindow>,
         web: Retained<WKWebView>,
         pub slot: FrameSlot,
@@ -109,7 +151,14 @@ mod mac {
                 // Parked off-screen until "Show page" — it keeps rendering.
                 window.setFrameOrigin(NSPoint::new(-30000.0, -30000.0));
                 window.orderBack(None);
+                let error = Arc::new(Mutex::new(None));
+                let observer = PageObserver::alloc(mtm).set_ivars(NavigationState {
+                    ready: AtomicBool::new(false), error: error.clone(),
+                });
+                let observer: Retained<PageObserver> = msg_send![super(observer), init];
+                web.setNavigationDelegate(Some(objc2::runtime::ProtocolObject::from_ref(&*observer)));
                 LinkPage {
+                    observer,
                     window,
                     web,
                     slot: FrameSlot::default(),
@@ -119,7 +168,7 @@ mod mac {
                     shown: false,
                     url: String::new(),
                     max_width: 1920,
-                    error: Arc::new(Mutex::new(None)),
+                    error,
                 }
             }
         }
@@ -227,6 +276,10 @@ mod mac {
             // The close button only hides the window: park it again.
             if self.shown && !self.window.isVisible() {
                 self.set_shown(false);
+            }
+            if !self.observer.ivars().ready.load(Ordering::Relaxed) {
+                self.slot.clear();
+                return;
             }
             if self.url.is_empty() || self.pending.load(Ordering::SeqCst) || self.last_snap.elapsed() < Duration::from_millis(66) {
                 return;

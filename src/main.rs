@@ -62,10 +62,22 @@ fn main() -> eframe::Result<()> {
     let mut viewport = egui::ViewportBuilder::default()
         .with_title("Studio Record")
         .with_app_id("studio-record")
-        .with_inner_size([1360.0, 860.0])
-        .with_min_inner_size([1040.0, 680.0]);
+        .with_inner_size([940.0, 692.0])
+        .with_min_inner_size([880.0, 560.0]);
+    #[cfg(target_os = "macos")]
+    {
+        // Child viewports share the root GL configuration, including its alpha channel.
+        viewport = viewport.with_transparent(true).with_fullsize_content_view(true)
+            .with_titlebar_shown(false).with_title_shown(false).with_titlebar_buttons_shown(false);
+    }
     if checking {
         viewport = viewport.with_active(false);
+        if let Ok(mode) = std::env::var("STUDIO_RECORD_TEST_PANEL") {
+            let (width, height) = if mode.starts_with("compact") { (594.0, 54.0) } else { (882.0, 78.0) };
+            let size = [width, height + if mode.ends_with("open") { 47.0 } else { 0.0 }];
+            viewport = viewport.with_decorations(false).with_min_inner_size(size)
+                .with_max_inner_size(size).with_inner_size(size);
+        }
         #[cfg(windows)]
         {
             viewport = viewport.with_window_level(egui::WindowLevel::AlwaysOnBottom);

@@ -42,7 +42,7 @@ objc2-core-video = { version = "0.3", features = ["CVPixelBuffer", "CVImageBuffe
 objc2-core-foundation = "0.3"
 objc2-app-kit = { version = "0.3", features = ["NSWindow", "NSView", "NSResponder", "NSEvent", "NSImage", "NSGraphicsContext", "NSApplication", "NSRunningApplication", "NSGraphics", "NSScreen", "objc2-core-foundation", "objc2-core-graphics"] }
 objc2-web-kit = { version = "0.3", features = ["WKWebView", "WKWebViewConfiguration", "WKPreferences", "WKSnapshotConfiguration", "WKNavigation", "WKNavigationDelegate", "WKWebsiteDataStore", "block2", "objc2-app-kit"] }
-objc2-screen-capture-kit = { version = "0.3", features = ["SCShareableContent", "SCStream", "SCError", "block2", "objc2-core-media", "objc2-core-graphics", "objc2-core-foundation", "dispatch2"] }
+objc2-screen-capture-kit = { version = "0.3", features = ["SCShareableContent", "SCContentSharingPicker", "SCStream", "SCError", "block2", "objc2-core-media", "objc2-core-graphics", "objc2-core-foundation", "dispatch2"] }
 dispatch2 = "0.3"
 block2 = "0.6"
 winit = "0.30"

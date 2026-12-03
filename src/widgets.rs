@@ -132,25 +132,44 @@ pub fn icon_button(ui: &mut Ui, t: &Tokens, icon: Icon, tooltip: &str, active: b
     resp.accessible_name(i18n::tr(tooltip)).on_hover_tr(tooltip).on_hover_cursor(egui::CursorIcon::PointingHand)
 }
 
+pub fn source_button(ui: &mut Ui, t: &Tokens, icon: Icon, label: &str, active: bool) -> Response {
+    let (rect, response) = ui.allocate_exact_size(vec2(26.0, 26.0), Sense::click());
+    let painter = ui.painter();
+    painter.rect(rect, 6, if active { t.accent_soft } else { t.bg_surface },
+        Stroke::new(1.0, if active { t.accent.gamma_multiply(0.42) } else { t.border_subtle }), StrokeKind::Inside);
+    icons::paint(painter, Rect::from_center_size(rect.center(), vec2(15.0, 15.0)), icon,
+        if active { t.accent } else { t.text_secondary });
+    response.accessible_name(i18n::tr(label)).on_hover_tr(label).on_hover_cursor(egui::CursorIcon::PointingHand)
+}
+
 /// iOS-style switch. Returns true when toggled.
 pub fn switch(ui: &mut Ui, t: &Tokens, on: &mut bool) -> Response {
-    let (rect, mut resp) = ui.allocate_exact_size(vec2(36.0, 20.0), Sense::click());
+    let (rect, mut resp) = ui.allocate_exact_size(vec2(32.0, 18.0), Sense::click());
     if resp.clicked() {
         *on = !*on;
         resp.mark_changed();
     }
     let k = ui.ctx().animate_bool_with_time(resp.id, *on, 0.16);
     let p = ui.painter();
-    let track = egui::lerp(egui::Rgba::from(t.border_default)..=egui::Rgba::from(t.accent), k);
-    p.rect_filled(rect, CornerRadius::same(10), Color32::from(track));
-    let x = egui::lerp(rect.left() + 10.0..=rect.right() - 10.0, k);
-    p.circle_filled(pos2(x, rect.center().y), 7.5, if t.dark { t.text_primary } else { t.bg_elevated });
+    let track = egui::lerp(egui::Rgba::from(Color32::from_rgb(220, 220, 224))..=egui::Rgba::from(t.accent), k);
+    p.rect_filled(rect, CornerRadius::same(9), Color32::from(track));
+    let x = egui::lerp(rect.left() + 9.0..=rect.right() - 9.0, k);
+    p.circle_filled(pos2(x, rect.center().y + 0.7), 8.0, Color32::from_black_alpha(38));
+    p.circle_filled(pos2(x, rect.center().y), 8.0, Color32::WHITE);
     resp.on_hover_cursor(egui::CursorIcon::PointingHand)
 }
 
 /// A row of equal segments. Returns the clicked index.
 pub fn segmented(ui: &mut Ui, t: &Tokens, id: &str, options: &[&str], selected: usize, width: f32) -> Option<usize> {
-    let h = 28.0;
+    segmented_with_height(ui, t, id, options, selected, vec2(width, 28.0))
+}
+
+pub fn preference_segments(ui: &mut Ui, t: &Tokens, id: &str, options: &[&str], selected: usize, width: f32) -> Option<usize> {
+    segmented_with_height(ui, t, id, options, selected, vec2(width, 24.0))
+}
+
+fn segmented_with_height(ui: &mut Ui, t: &Tokens, id: &str, options: &[&str], selected: usize, size: egui::Vec2) -> Option<usize> {
+    let (width, h) = (size.x, size.y);
     let (rect, _) = ui.allocate_exact_size(vec2(width, h), Sense::hover());
     let p = ui.painter().clone();
     p.rect(rect, CornerRadius::same(R_SM + 2), t.bg_inset, Stroke::new(1.0, t.border_subtle), StrokeKind::Inside);
@@ -165,7 +184,8 @@ pub fn segmented(ui: &mut Ui, t: &Tokens, id: &str, options: &[&str], selected: 
     p.rect(sel, CornerRadius::same(R_SM), t.bg_elevated, Stroke::new(1.0, t.border_default), StrokeKind::Inside);
     for (i, label) in options.iter().enumerate() {
         let r = Rect::from_min_size(pos2(rect.left() + 2.0 + pos(i) as f32 * seg_w, rect.top() + 2.0), vec2(seg_w, h - 4.0));
-        let resp = ui.interact(r, egui::Id::unique(id).with(i), Sense::click()).on_hover_cursor(egui::CursorIcon::PointingHand);
+        let resp = ui.interact(r, egui::Id::unique(id).with(i), Sense::click())
+            .accessible_name(i18n::tr(label)).on_hover_cursor(egui::CursorIcon::PointingHand);
         if resp.clicked() {
             clicked = Some(i);
         }
@@ -230,9 +250,9 @@ pub fn meter(ui: &mut Ui, t: &Tokens, level: f32, width: f32) {
     p.rect_filled(fill, CornerRadius::same(3), c);
 }
 
-/// Control-panel tile: an icon (or big number) over a short caption.
+/// Control-panel tile with an optional audio meter beside the icon.
 /// `on` tints it with the accent (live / recording / selected).
-pub fn tile(ui: &mut Ui, t: &Tokens, size: egui::Vec2, icon: Option<Icon>, number: Option<&str>, caption: &str, on: bool, warn: bool) -> Response {
+pub fn tile(ui: &mut Ui, t: &Tokens, size: egui::Vec2, icon: Icon, level: Option<f32>, caption: &str, on: bool, warn: bool) -> Response {
     let (rect, resp) = ui.allocate_exact_size(size, Sense::click());
     let hovered = resp.hovered();
     let pressed = resp.is_pointer_button_down_on();
@@ -245,7 +265,9 @@ pub fn tile(ui: &mut Ui, t: &Tokens, size: egui::Vec2, icon: Option<Icon>, numbe
     } else {
         (if hovered { t.bg_elevated } else { t.bg_surface }, Stroke::new(1.0, if hovered { t.border_strong } else { t.border_subtle }))
     };
-    p.rect(r, CornerRadius::same(theme::R), fill, stroke, StrokeKind::Inside);
+    p.add(egui::epaint::Shadow { offset: [0, 1], blur: 2, spread: 0, color: Color32::from_black_alpha(14) }
+        .as_shape(r, 8));
+    p.rect(r, CornerRadius::same(8), fill, stroke, StrokeKind::Inside);
     let fg = if on {
         t.accent
     } else if warn {
@@ -253,18 +275,48 @@ pub fn tile(ui: &mut Ui, t: &Tokens, size: egui::Vec2, icon: Option<Icon>, numbe
     } else {
         t.text_primary
     };
-    let compact = r.height() < 46.0;
-    let top = pos2(r.center().x, if compact { r.center().y } else { r.top() + r.height() * 0.40 });
-    if let Some(n) = number {
-        p.text(top, Align2::CENTER_CENTER, n, font_semibold(18.0), fg);
-    } else if let Some(ic) = icon {
-        let ic = if crate::i18n::rtl() { mirror_icon(ic) } else { ic };
-        icons::paint(p, Rect::from_center_size(top, vec2(20.0, 20.0)), ic, fg);
+    let compact = rect.height() < 46.0;
+    let rtl = i18n::rtl();
+    let icon = if rtl { mirror_icon(icon) } else { icon };
+    let direction = if rtl { -1.0 } else { 1.0 };
+    let top = pos2(r.center().x, if compact { r.center().y } else { r.top() + r.height() * 0.34 });
+    let icon_center = top - vec2(if level.is_some() { 7.0 * direction } else { 0.0 }, 0.0);
+    let glyph = if level.is_some() && !warn { Color32::from_rgb(58, 58, 60) } else { fg };
+    if icon == Icon::Camera {
+        let body = Rect::from_center_size(icon_center - vec2(2.5, 0.0), vec2(12.0, 10.0));
+        p.rect_filled(body, 2, glyph);
+        p.add(egui::Shape::convex_polygon(vec![body.right_center(), icon_center + vec2(8.0, -3.5),
+            icon_center + vec2(8.0, 3.5)], glyph, Stroke::NONE));
+    } else if icon == Icon::Record {
+        p.circle_filled(icon_center, 8.0, fg.gamma_multiply(0.22));
+        p.circle_filled(icon_center, 5.6, fg);
+    } else if icon == Icon::Live {
+        p.circle_stroke(icon_center, 8.0, Stroke::new(1.0, fg.gamma_multiply(0.34)));
+        p.circle_stroke(icon_center, 5.6, Stroke::new(1.0, fg.gamma_multiply(0.64)));
+        p.circle_filled(icon_center, 2.6, fg);
+    } else {
+        icons::paint(p, Rect::from_center_size(icon_center, vec2(16.0, 16.0)), icon, glyph);
     }
-    let cap_c = if on { t.accent } else { t.text_secondary };
+    if let Some(level) = level {
+        let sample = ((20.0 * level.max(1e-5).log10() + 60.0) / 60.0).clamp(0.0, 1.0);
+        let fill = if warn { 0.0 } else { ui.ctx().animate_value_with_time(resp.id.with("meter"), sample, 0.10) };
+        let spacing = if compact { 2.4 } else { 3.0 };
+        for (index, scale) in [0.46, 0.73, 1.0, 0.61, 0.83].into_iter().enumerate() {
+            let x = top.x + direction * (2.5 + index as f32 * spacing);
+            let bar_height = 2.0 + 12.0 * fill * scale;
+            p.rect_filled(Rect::from_center_size(pos2(x, top.y), vec2(2.0, bar_height)), 1,
+                fg.gamma_multiply(if warn { 0.4 } else { 0.5 + fill * 0.5 }));
+        }
+        if warn {
+            p.line_segment([top + vec2(-15.0, 7.5), top + vec2(15.0, -7.5)], Stroke::new(3.8, t.hover_tint));
+            p.line_segment([top + vec2(-15.0, 7.5), top + vec2(15.0, -7.5)], Stroke::new(1.8, fg));
+        }
+    }
+    let cap_c = if on || warn { fg } else { t.text_secondary };
     if !compact {
         let clipped = p.with_clip_rect(r.shrink(2.0));
-        paint_text(&clipped, pos2(r.center().x, r.bottom() - 11.0), Align2::CENTER_CENTER, &i18n::tr(caption), font_medium(10.5), cap_c);
+        let font = if on && matches!(icon, Icon::Stop) { mono_medium(10.5) } else { font_semibold(11.0) };
+        paint_text(&clipped, pos2(r.center().x, r.center().y + 10.0), Align2::CENTER_CENTER, &i18n::tr(caption), font, cap_c);
     }
     resp.accessible_name(i18n::tr(caption)).on_hover_tr(caption).on_hover_cursor(egui::CursorIcon::PointingHand)
 }
@@ -276,20 +328,32 @@ pub fn scene_tab(ui: &mut Ui, t: &Tokens, size: egui::Vec2, number: usize, name:
         paint.rect(rect, R_SM, if active { t.bg_elevated } else { t.hover_tint },
             Stroke::new(1.0, if active { t.border_default } else { Color32::TRANSPARENT }), StrokeKind::Inside);
     }
-    let title = i18n::trf("Scene {}", &[&number]);
+    let title = number.to_string();
     let color = if active { t.accent } else { t.text_secondary };
     if compact {
-        paint_text(&paint, rect.center(), Align2::CENTER_CENTER, &number.to_string(), font_semibold(14.0), color);
+        paint_text(&paint, rect.center(), Align2::CENTER_CENTER, &title, font_semibold(14.0), color);
     } else {
-        paint_text(&paint, pos2(rect.center().x, rect.top() + rect.height() * 0.30),
+        let font = font_semibold(11.0);
+        let width = rect.width() - 8.0;
+        let full = text_galley(&paint, name, font.clone(), color);
+        let two_lines = (full.size().x > width && rect.height() >= 47.0)
+            .then(|| name.rsplit_once(' ')).flatten()
+            .filter(|(first, last)| [*first, *last].into_iter().all(|part| {
+                text_galley(&paint, part, font.clone(), color).size().x <= width
+            }));
+        let number_y = if two_lines.is_some() { 0.20 } else { 0.30 };
+        paint_text(&paint, pos2(rect.center().x, rect.top() + rect.height() * number_y),
             Align2::CENTER_CENTER, &title, font_medium(10.0), color);
-        let mut job = text_job(name, font_semibold(12.0), color);
-        job.wrap.max_width = rect.width() - 10.0;
-        job.wrap.max_rows = 1;
-        job.wrap.break_anywhere = true;
-        let galley = paint.layout_job(job);
-        let center = pos2(rect.center().x, rect.top() + rect.height() * 0.68);
-        paint.galley(center - galley.size() / 2.0, galley, color);
+        if let Some((first, last)) = two_lines {
+            for (line, fraction) in [(first, 0.53), (last, 0.79)] {
+                paint_text(&paint, pos2(rect.center().x, rect.top() + rect.height() * fraction),
+                    Align2::CENTER_CENTER, line, font.clone(), color);
+            }
+        } else {
+            let galley = single_line_galley(&paint, name, font, color, width);
+            let center = pos2(rect.center().x, rect.top() + rect.height() * 0.68);
+            paint.galley(center - galley.size() / 2.0, galley, color);
+        }
     }
     response.accessible_name(format!("{title} · {name}")).on_hover_tr(name)
 }
@@ -364,6 +428,14 @@ fn append_text_run(job: &mut LayoutJob, run: &str, format: &TextFormat) {
 
 pub fn text_galley(painter: &egui::Painter, text: &str, font: FontId, color: Color32) -> std::sync::Arc<egui::Galley> {
     painter.layout_job(text_job(text, font, color))
+}
+
+pub fn single_line_galley(painter: &egui::Painter, text: &str, font: FontId, color: Color32, width: f32) -> std::sync::Arc<egui::Galley> {
+    let mut job = text_job(text, font, color);
+    job.wrap.max_width = width;
+    job.wrap.max_rows = 1;
+    job.wrap.break_anywhere = true;
+    painter.layout_job(job)
 }
 
 pub fn paint_text(painter: &egui::Painter, pos: egui::Pos2, align: Align2, text: &str, font: FontId, color: Color32) {
