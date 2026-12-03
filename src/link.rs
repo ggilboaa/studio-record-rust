@@ -43,7 +43,7 @@ mod mac {
     use objc2::rc::Retained;
     use objc2::runtime::AnyObject;
     use objc2::{msg_send, sel, MainThreadMarker, MainThreadOnly};
-    use objc2_app_kit::{NSBackingStoreType, NSEvent, NSEventModifierFlags, NSEventType, NSImage, NSWindow, NSWindowStyleMask};
+    use objc2_app_kit::{NSBackingStoreType, NSBitmapImageRep, NSEvent, NSEventModifierFlags, NSEventType, NSImage, NSWindow, NSWindowStyleMask};
     use objc2_foundation::{NSError, NSNumber, NSPoint, NSRect, NSSize, NSString, NSURLRequest, NSURL};
     use objc2_web_kit::{WKInactiveSchedulingPolicy, WKSnapshotConfiguration, WKWebView, WKWebViewConfiguration};
     use std::ffi::c_void;
@@ -321,11 +321,14 @@ mod mac {
             let fps = self.fps.clone();
             unsafe {
                 let cfg = WKSnapshotConfiguration::new(MainThreadMarker::from(&*self.window));
-                // Ask WebKit to render at the viewport width, in points.
-                // The mixer handles any conversion to the output dimensions.
+                // WebKit takes the capture area in view points and the output
+                // width separately. A small AppKit view must not cap the
+                // number of pixels delivered to the mixer.
                 let bounds: NSRect = msg_send![&*self.web, bounds];
                 cfg.setRect(bounds);
-                cfg.setSnapshotWidth(Some(&NSNumber::new_f64(bounds.size.width)));
+                let backing_scale = self.window.backingScaleFactor().max(1.0);
+                let snapshot_points = f64::from(self.max_width) / backing_scale;
+                cfg.setSnapshotWidth(Some(&NSNumber::new_f64(snapshot_points)));
                 let block = block2::RcBlock::new(move |img: *mut NSImage, _err: *mut NSError| {
                     if let Some(img) = img.as_ref() {
                         if let Some(f) = image_to_frame(img) {
@@ -347,7 +350,16 @@ mod mac {
     }
 
     unsafe fn image_to_frame(img: &NSImage) -> Option<crate::frame::Frame> {
-        let cg = img.CGImageForProposedRect_context_hints(std::ptr::null_mut(), None, None)?;
+        // NSImage's context-based conversion can select a lower-resolution
+        // representation. Read the original WebKit bitmap when available.
+        let cg = img.representations().iter()
+            .filter_map(|rep| rep.downcast::<NSBitmapImageRep>().ok())
+            .filter_map(|rep| rep.CGImage())
+            .max_by_key(|cg| {
+                let ptr = &**cg as *const _ as *const c_void;
+                CGImageGetWidth(ptr).saturating_mul(CGImageGetHeight(ptr))
+            })
+            .or_else(|| img.CGImageForProposedRect_context_hints(std::ptr::null_mut(), None, None))?;
         let p = &*cg as *const _ as *const c_void;
         let (w, h) = (CGImageGetWidth(p), CGImageGetHeight(p));
         if w == 0 || h == 0 {

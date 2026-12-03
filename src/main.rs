@@ -31,7 +31,7 @@ use std::path::PathBuf;
 fn main() -> eframe::Result<()> {
     env_logger::Builder::from_env(env_logger::Env::default().default_filter_or("warn")).init();
 
-    let mut shot: Option<PathBuf> = None;
+    let mut shot = std::env::var_os("STUDIO_RECORD_TEST_SHOT").map(PathBuf::from);
     let mut args = std::env::args().skip(1);
     while let Some(a) = args.next() {
         match a.as_str() {

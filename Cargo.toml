@@ -40,7 +40,7 @@ objc2-core-audio-types = "0.3"
 objc2-core-media = { version = "0.3", features = ["CMSampleBuffer", "CMFormatDescription", "CMTime", "CMSync", "CMSimpleQueue", "objc2-core-video", "objc2-core-audio-types"] }
 objc2-core-video = { version = "0.3", features = ["CVPixelBuffer", "CVImageBuffer", "CVBuffer", "CVReturn", "CVPixelBufferPool"] }
 objc2-core-foundation = "0.3"
-objc2-app-kit = { version = "0.3", features = ["NSWindow", "NSView", "NSResponder", "NSEvent", "NSImage", "NSGraphicsContext", "NSApplication", "NSRunningApplication", "NSGraphics", "NSScreen", "objc2-core-foundation", "objc2-core-graphics"] }
+objc2-app-kit = { version = "0.3", features = ["NSWindow", "NSView", "NSResponder", "NSEvent", "NSImage", "NSImageRep", "NSBitmapImageRep", "NSGraphicsContext", "NSApplication", "NSRunningApplication", "NSGraphics", "NSScreen", "objc2-core-foundation", "objc2-core-graphics"] }
 objc2-web-kit = { version = "0.3", features = ["WKWebView", "WKWebViewConfiguration", "WKPreferences", "WKSnapshotConfiguration", "WKNavigation", "WKNavigationDelegate", "WKWebsiteDataStore", "block2", "objc2-app-kit"] }
 objc2-screen-capture-kit = { version = "0.3", features = ["SCShareableContent", "SCContentSharingPicker", "SCStream", "SCError", "block2", "objc2-core-media", "objc2-core-graphics", "objc2-core-foundation", "dispatch2"] }
 dispatch2 = "0.3"

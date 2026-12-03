@@ -4445,6 +4445,19 @@ impl StudioApp {
             120
         };
         if job.frames >= shoot_at && !job.requested {
+            if test_link {
+                for (label, frame) in [
+                    ("source", self.link.as_ref().and_then(|page| page.slot.get())),
+                    ("program", self.mixer.program.get()),
+                ] {
+                    if let Some(frame) = frame {
+                        let path = job.path.with_extension(format!("{label}.png"));
+                        if let Err(error) = image::save_buffer(&path, &frame.data, frame.width, frame.height, image::ColorType::Rgba8) {
+                            eprintln!("link quality check: {error}");
+                        }
+                    }
+                }
+            }
             job.requested = true;
             let path = job.path.clone();
             let done = job.done.clone();
