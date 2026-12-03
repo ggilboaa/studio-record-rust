@@ -792,6 +792,7 @@ impl StudioApp {
         self.synthetic_until = Instant::now() + Duration::from_millis(250);
         if self.scene_link(self.s.active_scene).is_some() {
             if let Some(page) = &self.link {
+                self.mixer.fade_next_slide();
                 if forward { page.next(); } else { page.prev(); }
             }
             return;

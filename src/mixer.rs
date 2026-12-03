@@ -264,6 +264,40 @@ pub struct MixerState {
     /// Pause: outputs show a still of the last picture with a pause mark.
     pub hold: bool,
     pub standby: Option<FrameRef>,
+    slide_fade: Option<SlideFade>,
+}
+
+struct SlideFade {
+    before: FrameRef,
+    requested: Instant,
+    started: Option<Instant>,
+}
+
+impl SlideFade {
+    fn progress(&mut self, current: &Frame, now: Instant) -> Option<f32> {
+        if self.before.width != current.width || self.before.height != current.height {
+            return None;
+        }
+        if self.started.is_none() {
+            if now.duration_since(self.requested) >= Duration::from_secs(1) {
+                return None;
+            }
+            // Ignore page chrome at the bottom and small changes such as hover.
+            let w = current.width as usize;
+            let h = current.height as usize;
+            let changed = (1..16).flat_map(|y| (1..16).map(move |x| (x, y)))
+                .filter(|&(x, y)| {
+                    let i = ((y * h / 18) * w + x * w / 16) * 4;
+                    (0..3).any(|c| self.before.data[i + c].abs_diff(current.data[i + c]) > 12)
+                })
+                .take(3).count() >= 3;
+            if changed {
+                self.started = Some(now);
+            }
+        }
+        let progress = self.started.map_or(0.0, |start| now.duration_since(start).as_secs_f32() / FADE.as_secs_f32());
+        (progress < 1.0).then_some(progress)
+    }
 }
 
 #[derive(Clone, Copy, Default)]
@@ -287,7 +321,7 @@ impl Mixer {
     pub fn start(settings: MixSettings, scenes: Vec<Scene>, active: usize) -> Mixer {
         let active = active.min(scenes.len().saturating_sub(1));
         let m = Mixer {
-            state: Arc::new(Mutex::new(MixerState { settings, scenes, active, from: None, sources: HashMap::new(), hold: false, standby: None })),
+            state: Arc::new(Mutex::new(MixerState { settings, scenes, active, from: None, sources: HashMap::new(), hold: false, standby: None, slide_fade: None })),
             program: FrameSlot::default(),
             outputs: Arc::new(Mutex::new(Vec::new())),
             stats: Arc::new(Mutex::new(MixStats::default())),
@@ -301,6 +335,15 @@ impl Mixer {
 
     pub fn stop(&self) {
         self.stop.store(true, Ordering::SeqCst);
+    }
+
+    pub fn fade_next_slide(&self) {
+        let mut state = self.state.lock();
+        state.slide_fade = state.sources.get(&Role::Link).and_then(FrameSlot::get).map(|before| SlideFade {
+            before,
+            requested: Instant::now(),
+            started: None,
+        });
     }
 
     pub fn switch_to(&self, idx: usize) {
@@ -329,6 +372,9 @@ impl Mixer {
 
     pub fn set_source(&self, role: Role, slot: Option<FrameSlot>) {
         let mut s = self.state.lock();
+        if role == Role::Link {
+            s.slide_fade = None;
+        }
         match slot {
             Some(sl) => {
                 s.sources.insert(role, sl);
@@ -378,8 +424,23 @@ impl Mixer {
             let started = Instant::now();
             let (w, h) = settings.size.dims();
 
-            let frames: HashMap<Role, FrameRef> =
+            let mut frames: HashMap<Role, FrameRef> =
                 slots.iter().filter_map(|(r, sl)| sl.get().map(|f| (*r, f))).collect();
+
+            let slide = {
+                let mut state = self.state.lock();
+                let slide = state.slide_fade.as_mut().and_then(|fade| {
+                    let current = frames.get(&Role::Link)?;
+                    if hold || from_layout.is_some() || !layout.0.roles().contains(&Role::Link) {
+                        return None;
+                    }
+                    fade.progress(current, started).map(|t| (fade.before.clone(), t))
+                });
+                if slide.is_none() {
+                    state.slide_fade = None;
+                }
+                slide
+            };
 
             let mut out = take_buffer(&mut pool, w, h);
             if hold {
@@ -428,6 +489,18 @@ impl Mixer {
                     painter.paint(fl, &frames, &settings, &mut pb.data, w, h);
                     let eased = ease_out(t);
                     blend(&mut buf.data, &pb.data, eased);
+                    from_pool.push(prev);
+                } else if let Some((before, progress)) = slide.filter(|(before, _)| {
+                    frames.get(&Role::Link).is_some_and(|current| !Arc::ptr_eq(before, current))
+                }) {
+                    let mut prev = take_buffer(&mut from_pool, w, h);
+                    let pb = Arc::get_mut(&mut prev).expect("unique");
+                    let current = frames.insert(Role::Link, before);
+                    painter.paint(layout, &frames, &settings, &mut pb.data, w, h);
+                    if let Some(current) = current {
+                        frames.insert(Role::Link, current);
+                    }
+                    blend(&mut buf.data, &pb.data, ease_out(progress));
                     from_pool.push(prev);
                 }
                 buf.restamp();
@@ -823,6 +896,24 @@ pub fn layout_boxes(layout: Layout, overlay: Option<Overlay>, s: &MixSettings) -
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn slide_fade_waits_for_new_content_and_finishes_at_full_opacity() {
+        let before = Arc::new(Frame::new(32, 32, vec![0; 32 * 32 * 4]));
+        let after = Frame::new(32, 32, vec![255; 32 * 32 * 4]);
+        let requested = Instant::now();
+        let mut fade = SlideFade { before: before.clone(), requested, started: None };
+        let first_new_frame = requested + Duration::from_millis(90);
+        assert_eq!(fade.progress(&before, requested), Some(0.0));
+        assert!(fade.started.is_none());
+        assert_eq!(fade.progress(&after, first_new_frame), Some(0.0));
+        let halfway = fade.progress(&after, first_new_frame + FADE / 2).unwrap();
+        assert!((halfway - 0.5).abs() < 0.001);
+        let mut pixel = [255; 4];
+        blend(&mut pixel, &[0; 4], halfway);
+        assert_eq!(pixel, [127; 4]);
+        assert_eq!(fade.progress(&after, first_new_frame + FADE), None);
+    }
 
     #[test]
     fn each_scene_uses_its_own_camera_geometry() {
