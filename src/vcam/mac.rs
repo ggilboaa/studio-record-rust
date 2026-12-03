@@ -163,7 +163,8 @@ pub fn list_sinks() -> Vec<Sink> {
             out.push(Sink { name: get_name(dev), device: dev, stream: *stream });
         }
     }
-    out.sort_by_key(|sink| sink.name != "Studio Record");
+    // Prefer the shared OBS driver over a private camera owned by another app.
+    out.sort_by_key(|sink| !sink.name.to_ascii_lowercase().contains("obs"));
     out
 }
 
