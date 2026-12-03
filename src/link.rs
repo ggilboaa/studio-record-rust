@@ -120,7 +120,6 @@ mod mac {
         pending: Arc<AtomicBool>,
         last_snap: Instant,
         shown: bool,
-        output_width: u32,
         pub url: String,
         pub max_width: u32,
         pub error: Arc<Mutex<Option<String>>>,
@@ -170,7 +169,6 @@ mod mac {
                     shown: false,
                     url: String::new(),
                     max_width: 1920,
-                    output_width: 1920,
                     error,
                 }
             }
@@ -282,27 +280,15 @@ mod mac {
                     #[allow(deprecated)]
                     app.activateIgnoringOtherApps(true);
                 } else {
-                    self.resize_capture_viewport();
                     self.window.setFrameOrigin(NSPoint::new(-30000.0, -30000.0));
                     self.window.orderBack(None);
                 }
             }
         }
 
-        fn resize_capture_viewport(&self) {
-            let width = PAGE_W.max(f64::from(self.max_width));
-            self.window.setContentSize(NSSize::new(width, width * PAGE_H / PAGE_W));
-        }
-
         /// Call every UI frame (main thread): takes a fresh picture of the
         /// page when the previous one has arrived.
         pub fn tick(&mut self) {
-            if self.output_width != self.max_width {
-                self.output_width = self.max_width;
-                if !self.shown {
-                    self.resize_capture_viewport();
-                }
-            }
             // The close button only hides the window: park it again.
             if self.shown && !self.window.isVisible() {
                 self.set_shown(false);
