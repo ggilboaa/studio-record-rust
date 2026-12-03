@@ -3056,14 +3056,24 @@ impl StudioApp {
     fn bridge_row(&mut self, ui: &mut Ui, t: &Tokens) {
         let virt = self.outputs.iter().find(|n| audio_bridge::is_virtual_name(n)).cloned();
         let on = self.bridge.is_some();
-        let detail = match (&virt, on) {
-            (_, true) => "Live — choose it as the microphone in your call (Mute here mutes the call too).".to_string(),
-            (Some(v), false) => trf("Optional. \"{}\" found — turn on to send your voice through Studio Record.", &[v]),
-            (None, false) => "Optional. Calls can use your microphone directly. For one Mute button for everything, add a free virtual mic.".into(),
+        let status = self.bridge.as_ref().map(AudioBridge::status);
+        let detail = match (&virt, &status) {
+            (_, Some(BridgeStatus::On(_))) => "Live — choose it as the microphone in your call (Mute here mutes the call too).".to_string(),
+            (_, Some(BridgeStatus::Error(error))) => error.clone(),
+            (_, Some(BridgeStatus::Starting)) => tr("Starting…").into_owned(),
+            (Some(_), None) if self.perm(PermKind::Microphone) != PermStatus::Granted =>
+                tr("Allow microphone access in Setup check to use audio for calls.").into_owned(),
+            (Some(v), None) => trf("Optional. \"{}\" found — turn on to send your voice through Studio Record.", &[v]),
+            (None, None) => "Optional. Calls can use your microphone directly. For one Mute button for everything, add a free virtual mic.".into(),
         };
         let mut toggle = false;
-        Self::setup_row(ui, t, Icon::Mic, "Audio for calls", if on { Some(true) } else { None }, &detail, |ui| {
-            if virt.is_some() {
+        let ok = match status {
+            Some(BridgeStatus::On(_)) => Some(true),
+            Some(BridgeStatus::Error(_)) => Some(false),
+            _ => None,
+        };
+        Self::setup_row(ui, t, Icon::Mic, "Audio for calls", ok, &detail, |ui| {
+            if on || virt.is_some() {
                 if widgets::button(ui, t, Variant::Outline, None, if on { "Turn off" } else { "Turn on" }, None, Some(92.0), 32.0).clicked() {
                     toggle = true;
                 }

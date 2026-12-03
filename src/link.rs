@@ -44,7 +44,7 @@ mod mac {
     use objc2::runtime::AnyObject;
     use objc2::{msg_send, sel, MainThreadMarker, MainThreadOnly};
     use objc2_app_kit::{NSBackingStoreType, NSEvent, NSEventModifierFlags, NSEventType, NSImage, NSWindow, NSWindowStyleMask};
-    use objc2_foundation::{NSError, NSNumber, NSPoint, NSRect, NSSize, NSString, NSURLRequest, NSURL};
+    use objc2_foundation::{NSError, NSPoint, NSRect, NSSize, NSString, NSURLRequest, NSURL};
     use objc2_web_kit::{WKInactiveSchedulingPolicy, WKSnapshotConfiguration, WKWebView, WKWebViewConfiguration};
     use std::ffi::c_void;
     use std::sync::atomic::{AtomicBool, Ordering};
@@ -292,10 +292,10 @@ mod mac {
             let maxw = self.max_width as f64;
             unsafe {
                 let cfg = WKSnapshotConfiguration::new(MainThreadMarker::from(&*self.window));
-                let scale = self.window.backingScaleFactor().max(1.0);
-                let frame: NSRect = msg_send![&*self.web, frame];
-                let want_pt = (maxw / scale).min(frame.size.width.max(1.0));
-                cfg.setSnapshotWidth(Some(&NSNumber::new_f64(want_pt)));
+                // Capture the whole viewport at its native scale. Resize the
+                // resulting bitmap uniformly in image_to_frame.
+                let bounds: NSRect = msg_send![&*self.web, bounds];
+                cfg.setRect(bounds);
                 let block = block2::RcBlock::new(move |img: *mut NSImage, _err: *mut NSError| {
                     if let Some(img) = img.as_ref() {
                         if let Some(f) = image_to_frame(img, maxw as usize) {

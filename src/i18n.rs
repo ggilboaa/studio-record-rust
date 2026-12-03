@@ -439,6 +439,7 @@ static HE: &[(&str, &str)] = &[
     ("Allowed", "מאושר"),
     ("Not asked yet — press Allow and the system asks once.", "עוד לא נשאלתם — לחצו על אישור והמערכת תשאל פעם אחת."),
     ("Not allowed yet. Allow, switch Studio Record on in Settings, then Reopen.", "עדיין לא מאושר. לחצו אישור, הפעילו את Studio Record בהגדרות ולחצו פתיחה מחדש."),
+    ("Allow microphone access in Setup check to use audio for calls.", "כדי להשתמש בשמע לשיחות, אשרו גישה למיקרופון במסך בדיקת ההגדרות."),
     ("Turned off for Studio Record. Reset asks again from scratch.", "כבוי עבור Studio Record. איפוס ישאל שוב מההתחלה."),
     ("Blocked by this computer's management profile.", "חסום על ידי פרופיל הניהול של המחשב."),
     ("Allow", "אישור"),
