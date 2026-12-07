@@ -571,7 +571,7 @@ fn navigate_window_owner(owner: i32, forward: bool) -> bool {
     }
     unsafe {
         for key_down in [true, false] {
-            let event = CGEventCreateKeyboardEvent(std::ptr::null(), if forward { 124 } else { 123 }, key_down);
+            let event = CGEventCreateKeyboardEvent(std::ptr::null(), if forward { 121 } else { 116 }, key_down);
             if event.is_null() {
                 return false;
             }
