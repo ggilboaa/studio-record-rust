@@ -1489,7 +1489,7 @@ impl eframe::App for StudioApp {
         let preview = self.docked_panel(ui, &t);
         egui::CentralPanel::no_frame()
             .frame(egui::Frame::new().fill(Color32::from_rgb(233, 233, 238))
-                .inner_margin(egui::Margin { left: 14, right: 14, top: 14, bottom: 12 }))
+                .inner_margin(egui::Margin::ZERO))
             .show(ui, |ui| self.stage(ui, &t, preview));
 
         self.settings_window(&ctx, &t);
@@ -1526,7 +1526,7 @@ impl eframe::App for StudioApp {
 impl StudioApp {
     fn docked_panel(&mut self, ui: &mut Ui, t: &Tokens) -> Rect {
         let area = ui.available_rect_before_wrap();
-        let height = docked_controls_height(area.width());
+        let height = 56.0;
         self.last_studio_size = ui.input(|i| i.viewport().outer_rect.map(|r| r.size())).or(self.last_studio_size);
         let preview = studio_preview_rect(area, height + 64.0);
         let reveal = ui.ctx().animate_bool(egui::Id::unique("scene-controls-reveal"), self.scene_controls_open);
@@ -3632,8 +3632,23 @@ impl StudioApp {
     fn look_card(&mut self, ui: &mut Ui, t: &Tokens) {
         preference_group(ui, |ui| {
             widgets::caption(ui, t, "Appearance");
-            ui.add(egui::Slider::new(&mut self.s.panel_height, 32.0..=56.0).integer().text(widgets::Txt::new("Panel height")));
-            ui.add(egui::Slider::new(&mut self.s.panel_opacity, 30..=100).suffix("%").text(widgets::Txt::new("Panel opacity")));
+            preference_row(ui, 42.0, |ui| {
+                widgets::label(ui, widgets::Txt::new("Panel height"));
+                ui.with_layout(widgets::end(Align::Center), |ui| {
+                    ui.spacing_mut().slider_width = 140.0;
+                    ui.add(egui::Slider::new(&mut self.s.panel_height, 32.0..=56.0).integer().suffix(" pt"))
+                        .accessible_name(tr("Panel height"));
+                });
+            });
+            preference_divider(ui);
+            preference_row(ui, 42.0, |ui| {
+                widgets::label(ui, widgets::Txt::new("Panel opacity"));
+                ui.with_layout(widgets::end(Align::Center), |ui| {
+                    ui.spacing_mut().slider_width = 140.0;
+                    ui.add(egui::Slider::new(&mut self.s.panel_opacity, 30..=100).suffix("%"))
+                        .accessible_name(tr("Panel opacity"));
+                });
+            });
             let selected = usize::from(self.s.mix.transition == Transition::Fade);
             if let Some(transition) = widgets::preference_segments(ui, t, "panel-transition",
                 &["Cut", "Quick fade"], selected, ui.available_width())
@@ -4140,10 +4155,15 @@ impl StudioApp {
                 decorate_panel(ui, &tr("Studio Record — Control panel"), self.s.panel_opacity);
                 let grip_x = if rtl { panel.right() - 7.0 } else { panel.left() + 7.0 };
                 let grip = Rect::from_center_size(pos2(grip_x, panel.top() + controls_height / 2.0), vec2(20.0, controls_height));
-                let drag = ui.interact(outline, ui.scope_id().with("floating-move"), Sense::click_and_drag())
+                let move_id = ui.scope_id().with("floating-move");
+                let drag = ui.interact(grip.expand2(vec2(5.0, 4.0)), move_id, Sense::drag())
                     .on_hover_cursor(egui::CursorIcon::Grab).on_hover_tr("Move the control panel");
-                if drag.is_pointer_button_down_on() && ui.input(|i| i.pointer.primary_pressed()) {
-                    ui.ctx().send_viewport_cmd(egui::ViewportCommand::StartDrag);
+                if drag.dragged() {
+                    if let Some((origin, pointer, press)) = ui.input(|i| Some((
+                        i.viewport().outer_rect?.min, i.pointer.interact_pos()?, i.pointer.press_origin()?,
+                    ))) {
+                        ui.ctx().send_viewport_cmd(egui::ViewportCommand::OuterPosition(origin + (pointer - press)));
+                    }
                 }
                 for x in [-2.0, 2.0] {
                     for y in [-5.0, 0.0, 5.0] {
@@ -4151,7 +4171,7 @@ impl StudioApp {
                     }
                 }
                 let mut controls = panel;
-                if rtl { controls.max.x -= 16.0; } else { controls.min.x += 16.0; }
+                if rtl { controls.max.x -= 24.0; } else { controls.min.x += 24.0; }
                 ui.scope_builder(egui::UiBuilder::new().max_rect(controls),
                     |ui| self.panel_contents(ui, t, true, false));
                 if self.scene_controls_open {
@@ -4166,7 +4186,7 @@ impl StudioApp {
                 let resize = ui.interact(handle, id, Sense::click_and_drag())
                     .on_hover_cursor(egui::CursorIcon::ResizeVertical).on_hover_tr("Change panel height");
                 ui.painter().rect_filled(Rect::from_center_size(center, vec2(34.0, 4.0)), 2, Color32::from_rgb(209, 209, 212));
-                if resize.double_clicked() {
+                if resize.clicked() {
                     self.s.panel_height = if controls_height < 46.0 { 56.0 } else { 32.0 };
                 }
                 if resize.drag_started() {
@@ -4208,7 +4228,7 @@ impl StudioApp {
         ui.spacing_mut().item_spacing.y = 0.0;
         let locked = self.panel_locked;
         let root = ui.ctx().clone();
-        let height = if floating { self.s.panel_height.clamp(32.0, 56.0) } else { docked_controls_height(ui.available_width() + 20.0) };
+        let height = if floating { self.s.panel_height.clamp(32.0, 56.0) } else { 56.0 };
         let fixed = self.s.panel_buttons.iter().enumerate().filter(|(_, on)| **on)
             .map(|(index, _)| transport_width(index, height, self.recording.is_some()) + 5.0).sum::<f32>();
         let width = ui.available_width();
@@ -4776,11 +4796,14 @@ fn preference_title_bar(ui: &mut Ui, title: &str) -> bool {
 }
 
 fn preference_description(ui: &mut Ui, t: &Tokens, label: &str, detail: &str) {
-    widgets::col(ui, |ui| {
-        ui.spacing_mut().item_spacing.y = 1.0;
-        widgets::label(ui, widgets::Txt::new(label).font(font_medium(13.0)));
-        widgets::label(ui, widgets::Txt::new(detail).font(font(11.5)).color(t.text_secondary));
-    });
+    let rtl = i18n::rtl();
+    let width = (ui.available_width() - 170.0).max(40.0);
+    let (bounds, _) = ui.allocate_exact_size(vec2(width, 36.0), Sense::hover());
+    let painter = ui.painter().with_clip_rect(bounds);
+    let x = if rtl { bounds.right() } else { bounds.left() };
+    let align = if rtl { Align2::RIGHT_CENTER } else { Align2::LEFT_CENTER };
+    widgets::paint_text(&painter, pos2(x, bounds.center().y - 8.0), align, &tr(label), font_medium(13.0), t.text_primary);
+    widgets::paint_text(&painter, pos2(x, bounds.center().y + 9.0), align, &tr(detail), font(11.5), t.text_secondary);
 }
 
 fn picker_card(ui: &Ui, rect: Rect, active: bool) -> Rect {
@@ -4830,14 +4853,8 @@ fn preference_permission(
     });
 }
 
-fn docked_controls_height(width: f32) -> f32 {
-    if width < 875.0 { 32.0 } else { 56.0 }
-}
-
 fn studio_preview_rect(mut stage: Rect, panel_height: f32) -> Rect {
-    stage.min += vec2(14.0, 14.0);
-    stage.max.x = (stage.max.x - 14.0).max(stage.min.x);
-    stage.max.y = (stage.max.y - panel_height - 12.0).max(stage.min.y);
+    stage.max.y = (stage.max.y - panel_height).max(stage.min.y);
     let width = stage.width().min(stage.height() * 16.0 / 9.0);
     Rect::from_center_size(stage.center(), vec2(width, width * 9.0 / 16.0))
 }
