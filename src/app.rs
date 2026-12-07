@@ -353,6 +353,7 @@ pub struct StudioApp {
     selected_scene_row: usize,
     panel_locked: bool,
     floated_from_minimize: bool,
+    dock_origin: Option<egui::Pos2>,
     #[cfg(not(target_os = "macos"))]
     folder_input: String,
     perms: HashMap<PermKind, PermStatus>,
@@ -508,6 +509,7 @@ impl StudioApp {
             selected_scene_row: 0,
             panel_locked: false,
             floated_from_minimize: false,
+            dock_origin: None,
             #[cfg(not(target_os = "macos"))]
             folder_input: String::new(),
             perms: HashMap::new(),
@@ -620,7 +622,7 @@ impl StudioApp {
         if role == Role::Screen {
             if let Some(scene) = self.s.scenes.get(self.s.active_scene) {
                 if let Some(window) = &scene.window {
-                    if window.device.is_some() || scene.shared_file.is_some() {
+                    if window.stopped || window.device.is_some() || scene.shared_file.is_some() {
                         return &window.device;
                     }
                 }
@@ -1524,13 +1526,18 @@ impl StudioApp {
         let height = 56.0;
         let preview = studio_preview_rect(ui.available_rect_before_wrap(), height + 64.0);
         let reveal = ui.ctx().animate_bool(egui::Id::unique("scene-controls-reveal"), self.scene_controls_open);
-        egui::Panel::bottom("transport")
+        let dock = egui::Panel::bottom("transport")
             .exact_size(height + 17.0 + 47.0 * reveal)
             .resizable(false)
             .frame(egui::Frame::new().fill(Color32::from_rgb(245, 245, 247))
                 .inner_margin(egui::Margin::symmetric(10, 8)))
             .show_separator_line(true)
             .show(ui, |ui| self.panel_contents(ui, t, false, reveal > 0.0));
+        if !self.floated_from_minimize {
+            if let Some(window) = ui.input(|i| i.viewport().inner_rect) {
+                self.dock_origin = Some(window.min + dock.response.rect.min.to_vec2());
+            }
+        }
         preview
     }
 
@@ -1726,6 +1733,7 @@ impl StudioApp {
         }
         let mut cancelled = false;
         let mut share = false;
+        let mut stop = false;
         ctx.show_viewport_immediate(
             egui::ViewportId::from_hash_of("share-picker"),
             egui::ViewportBuilder::default().with_title(tr("Choose a source to share"))
@@ -1745,6 +1753,9 @@ impl StudioApp {
                             share = ui.add_enabled_ui(ready, |ui| {
                                 widgets::button(ui, t, Variant::Primary, None, "Share selected source", None, Some(64.0), 24.0)
                             }).inner.clicked();
+                            if self.active_device(Role::Screen).is_some() || self.s.scenes[self.s.active_scene].shared_file.is_some() {
+                                stop = widgets::button(ui, t, Variant::Outline, Some(Icon::Stop), "Stop sharing", None, None, 24.0).clicked();
+                            }
                             cancelled |= widgets::button(ui, t, Variant::Outline, None, "Cancel", None, Some(60.0), 24.0).clicked();
                         });
                     });
@@ -1899,6 +1910,14 @@ impl StudioApp {
                     });
             },
         );
+        if stop {
+            let previous = self.active_device(Role::Screen).clone();
+            let scene = &mut self.s.scenes[self.s.active_scene];
+            scene.window = Some(WindowSource { device: None, stopped: true });
+            scene.shared_file = None;
+            self.apply_scene_changes(previous);
+            return;
+        }
         if cancelled {
             return;
         }
@@ -1913,7 +1932,7 @@ impl StudioApp {
             ShareChoice::File => (None, picker.file),
         };
         if let Some(scene) = self.s.scenes.get_mut(self.s.active_scene) {
-            scene.window = Some(WindowSource { device });
+            scene.window = Some(WindowSource { device, stopped: false });
             scene.shared_file = file;
             self.apply_scene_changes(previous);
         }
@@ -1943,7 +1962,7 @@ impl StudioApp {
                 let previous = self.active_device(Role::Screen).clone();
                 let id = selection.device.id.clone();
                 self.system_windows.insert(id.clone(), selection);
-                self.s.scenes[index].window = Some(WindowSource { device: Some(id) });
+                self.s.scenes[index].window = Some(WindowSource { device: Some(id), stopped: false });
                 self.s.scenes[index].shared_file = None;
                 self.share_picker = None;
                 self.apply_scene_changes(previous);
@@ -2310,21 +2329,11 @@ impl StudioApp {
         if !self.settings_open {
             return;
         }
-        let height = match self.settings_tab {
-            0 => 371.0,
-            1 if matches!(self.scene_editor, SceneEditor::List) => 407.0 + 40.0 * self.s.scenes.len().saturating_sub(3) as f32,
-            1 => 570.0,
-            2 => 457.0,
-            3 => 764.0,
-            4 => 478.0,
-            _ => 216.0,
-        };
-        let height = height.min(ctx.input(|input| input.viewport().monitor_size.map_or(820.0, |size| size.y - 90.0)).max(390.0));
+        let size = ctx.input(|i| i.viewport().monitor_size.unwrap_or(vec2(800.0, 800.0)));
         let viewport = egui::ViewportBuilder::default()
             .with_title(tr(SETTINGS_TABS[self.settings_tab].0))
-            .with_inner_size([640.0, height])
-            .with_min_inner_size([520.0, 210.0])
-            .with_max_inner_size([640.0, 900.0]);
+            .with_inner_size([640.0_f32.min(size.x - 24.0), 560.0_f32.min(size.y - 80.0)])
+            .with_resizable(false);
         #[cfg(target_os = "macos")]
         let viewport = viewport.with_fullsize_content_view(true)
             .with_titlebar_shown(false).with_title_shown(false).with_titlebar_buttons_shown(false);
@@ -2405,10 +2414,9 @@ impl StudioApp {
                 });
             });
         });
-        widgets::caption(ui, t, "English uses a left-to-right layout.");
+        self.look_card(ui, t);
         ui.add_space(6.0);
         egui::CollapsingHeader::new(widgets::Txt::new("Additional controls")).show(ui, |ui| {
-            self.look_card(ui, t);
             egui::CollapsingHeader::new(widgets::Txt::new("Output and audio")).show(ui, |ui| {
                 self.output_card(ui, t);
                 ui.checkbox(&mut self.s.high_quality, widgets::Txt::new("High-quality recording"));
@@ -3374,25 +3382,8 @@ impl StudioApp {
     fn output_card(&mut self, ui: &mut Ui, t: &Tokens) {
         let ctx = ui.ctx().clone();
         widgets::card(ui, t, |ui| {
-            // Recording: THE primary action.
             let engine = self.engine.lock().clone();
             let full = ui.available_width();
-            if let Some(rec) = &self.recording {
-                let el = rec.elapsed().as_secs();
-                let label = trf("Stop recording   {}", &[&format!("{:02}:{:02}:{:02}", el / 3600, (el / 60) % 60, el % 60)]);
-                if widgets::button(ui, t, Variant::AccentOutline, Some(Icon::Stop), &label, None, Some(full), 40.0).clicked() {
-                    self.toggle_record();
-                }
-            } else if !self.finishing.is_empty() {
-                widgets::button(ui, t, Variant::Outline, None, "Saving recording…", None, Some(full), 40.0);
-            } else {
-                let hint = if cfg!(target_os = "macos") { "⌘R" } else { "Ctrl R" };
-                let enabled = matches!(engine, Engine::Ready { .. });
-                let r = ui.add_enabled_ui(enabled, |ui| widgets::button(ui, t, Variant::Primary, Some(Icon::Record), "Start recording", Some(hint), Some(full), 40.0)).inner;
-                if r.clicked() {
-                    self.toggle_record();
-                }
-            }
             match engine {
                 Engine::Looking => {
                     widgets::label(ui, widgets::Txt::new("Checking the recording engine…").font(font(12.0)).color(t.text_tertiary));
@@ -4103,18 +4094,17 @@ impl StudioApp {
         let controls_height = self.s.panel_height.clamp(32.0, 56.0);
         let width = floating_panel_width(controls_height, self.s.scenes.len(), &self.s.panel_buttons, screen_width);
         let height = controls_height + if self.scene_controls_open { 69.0 } else { 22.0 };
-        ctx.show_viewport_immediate(
-            egui::ViewportId::from_hash_of("control-panel"),
-            egui::ViewportBuilder::default()
+        let mut builder = egui::ViewportBuilder::default()
                 .with_title(tr("Studio Record — Control panel"))
                 .with_inner_size([width, height])
-                .with_transparent(true)
-                .with_decorations(false)
-                .with_has_shadow(true)
-                .with_resizable(false)
-                .with_minimize_button(false)
-                .with_maximize_button(false)
-                .with_always_on_top(),
+                .with_transparent(true).with_decorations(false).with_has_shadow(true)
+                .with_resizable(false).with_minimize_button(false).with_maximize_button(false)
+                .with_always_on_top();
+        if let Some(position) = self.dock_origin {
+            builder = builder.with_position(position);
+        }
+        ctx.show_viewport_immediate(
+            egui::ViewportId::from_hash_of("control-panel"), builder,
             |ui, _| {
                 self.draw_floating_panel(ui, t, screen_width, controls_height, height);
                 if ui.ctx().input(|i| i.viewport().close_requested()) {
@@ -4140,7 +4130,7 @@ impl StudioApp {
                 decorate_panel(ui, &tr("Studio Record — Control panel"), self.s.panel_opacity);
                 let grip_x = if rtl { panel.right() - 7.0 } else { panel.left() + 7.0 };
                 let grip = Rect::from_center_size(pos2(grip_x, panel.top() + controls_height / 2.0), vec2(20.0, controls_height));
-                let drag = ui.interact(grip, ui.scope_id().with("floating-move"), Sense::drag())
+                let drag = ui.interact(outline, ui.scope_id().with("floating-move"), Sense::click_and_drag())
                     .on_hover_cursor(egui::CursorIcon::Grab).on_hover_tr("Move the control panel");
                 if drag.is_pointer_button_down_on() && ui.input(|i| i.pointer.primary_pressed()) {
                     ui.ctx().send_viewport_cmd(egui::ViewportCommand::StartDrag);

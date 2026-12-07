@@ -142,6 +142,8 @@ impl Overlay {
 
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct WindowSource {
+    #[serde(default)]
+    pub stopped: bool,
     pub device: Option<String>,
 }
 

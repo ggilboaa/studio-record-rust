@@ -251,6 +251,7 @@ static HE: &[(&str, &str)] = &[
     ("Device diagnostics", "בדיקת התקנים"),
     ("Active with Zoom or another app in front", "פעילים גם כשזום או אפליקציה אחרת בחזית"),
     ("Start or stop recording", "התחל / עצור הקלטה"),
+    ("Stop sharing", "הפסקת שיתוף"),
     ("Broadcast to the virtual camera", "שידור למצלמה הווירטואלית"),
     ("Lock the control panel", "נעילת הפאנל"),
     ("Show or hide the control panel", "הצג / הסתר פאנל"),
