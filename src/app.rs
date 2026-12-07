@@ -3636,7 +3636,10 @@ impl StudioApp {
                 widgets::label(ui, widgets::Txt::new("Panel height"));
                 ui.with_layout(widgets::end(Align::Center), |ui| {
                     ui.spacing_mut().slider_width = 140.0;
-                    ui.add(egui::Slider::new(&mut self.s.panel_height, 32.0..=56.0).integer().suffix(" pt"))
+                    ui.spacing_mut().slider_rail_height = 5.0;
+                    ui.visuals_mut().widgets.inactive.bg_fill = Color32::from_rgb(142, 142, 147);
+                    ui.visuals_mut().selection.bg_fill = t.accent;
+                    ui.add(egui::Slider::new(&mut self.s.panel_height, 32.0..=56.0).trailing_fill(true).integer().suffix(" pt"))
                         .accessible_name(tr("Panel height"));
                 });
             });
@@ -3645,7 +3648,10 @@ impl StudioApp {
                 widgets::label(ui, widgets::Txt::new("Panel opacity"));
                 ui.with_layout(widgets::end(Align::Center), |ui| {
                     ui.spacing_mut().slider_width = 140.0;
-                    ui.add(egui::Slider::new(&mut self.s.panel_opacity, 30..=100).suffix("%"))
+                    ui.spacing_mut().slider_rail_height = 5.0;
+                    ui.visuals_mut().widgets.inactive.bg_fill = Color32::from_rgb(142, 142, 147);
+                    ui.visuals_mut().selection.bg_fill = t.accent;
+                    ui.add(egui::Slider::new(&mut self.s.panel_opacity, 30..=100).trailing_fill(true).suffix("%"))
                         .accessible_name(tr("Panel opacity"));
                 });
             });
