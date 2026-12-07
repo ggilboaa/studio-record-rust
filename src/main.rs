@@ -63,7 +63,7 @@ fn main() -> eframe::Result<()> {
         .with_title("Studio Record")
         .with_app_id("studio-record")
         .with_inner_size([940.0, 692.0])
-        .with_min_inner_size([880.0, 560.0]);
+        .with_min_inner_size([480.0, 380.0]);
     #[cfg(target_os = "macos")]
     {
         // Child viewports share the root GL configuration, including its alpha channel.

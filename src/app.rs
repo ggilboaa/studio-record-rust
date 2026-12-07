@@ -354,6 +354,7 @@ pub struct StudioApp {
     panel_locked: bool,
     floated_from_minimize: bool,
     dock_origin: Option<egui::Pos2>,
+    last_studio_size: Option<egui::Vec2>,
     #[cfg(not(target_os = "macos"))]
     folder_input: String,
     perms: HashMap<PermKind, PermStatus>,
@@ -510,6 +511,7 @@ impl StudioApp {
             panel_locked: false,
             floated_from_minimize: false,
             dock_origin: None,
+            last_studio_size: None,
             #[cfg(not(target_os = "macos"))]
             folder_input: String::new(),
             perms: HashMap::new(),
@@ -1524,7 +1526,27 @@ impl eframe::App for StudioApp {
 impl StudioApp {
     fn docked_panel(&mut self, ui: &mut Ui, t: &Tokens) -> Rect {
         let height = 56.0;
-        let preview = studio_preview_rect(ui.available_rect_before_wrap(), height + 64.0);
+        let area = ui.available_rect_before_wrap();
+        let viewport = ui.input(|i| i.viewport().clone());
+        if let Some(bounds) = viewport.inner_rect {
+            let size = bounds.size();
+            if self.live && !self.floated_from_minimize && viewport.maximized != Some(true) && viewport.fullscreen != Some(true) {
+                if let Some(previous) = self.last_studio_size {
+                    let delta = size - previous;
+                    if delta.length_sq() > 2.0 {
+                        let chrome = size.y - area.height() + height + 90.0;
+                        let width = if delta.x.abs() >= delta.y.abs() { size.x } else { (size.y - chrome) * 16.0 / 9.0 + 28.0 };
+                        let width = width.max(480.0).max((380.0 - chrome) * 16.0 / 9.0 + 28.0);
+                        let fitted = vec2(width.round(), ((width - 28.0) * 9.0 / 16.0 + chrome).round());
+                        if (size - fitted).length_sq() > 3.0 {
+                            ui.ctx().send_viewport_cmd(egui::ViewportCommand::InnerSize(fitted));
+                        }
+                    }
+                }
+            }
+            self.last_studio_size = Some(size);
+        }
+        let preview = studio_preview_rect(area, height + 64.0);
         let reveal = ui.ctx().animate_bool(egui::Id::unique("scene-controls-reveal"), self.scene_controls_open);
         let dock = egui::Panel::bottom("transport")
             .exact_size(height + 17.0 + 47.0 * reveal)
@@ -1532,7 +1554,16 @@ impl StudioApp {
             .frame(egui::Frame::new().fill(Color32::from_rgb(245, 245, 247))
                 .inner_margin(egui::Margin::symmetric(10, 8)))
             .show_separator_line(true)
-            .show(ui, |ui| self.panel_contents(ui, t, false, reveal > 0.0));
+            .show(ui, |ui| {
+                if ui.available_width() < 870.0 {
+                    egui::ScrollArea::horizontal().auto_shrink([false, false]).show(ui, |ui| {
+                        ui.set_min_width(870.0);
+                        self.panel_contents(ui, t, false, reveal > 0.0);
+                    });
+                } else {
+                    self.panel_contents(ui, t, false, reveal > 0.0);
+                }
+            });
         if !self.floated_from_minimize {
             if let Some(window) = ui.input(|i| i.viewport().inner_rect) {
                 self.dock_origin = Some(window.min + dock.response.rect.min.to_vec2());
