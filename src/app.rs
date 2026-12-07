@@ -1525,27 +1525,9 @@ impl eframe::App for StudioApp {
 
 impl StudioApp {
     fn docked_panel(&mut self, ui: &mut Ui, t: &Tokens) -> Rect {
-        let height = 56.0;
         let area = ui.available_rect_before_wrap();
-        let viewport = ui.input(|i| i.viewport().clone());
-        if let Some(bounds) = viewport.inner_rect {
-            let size = bounds.size();
-            if self.live && !self.floated_from_minimize && viewport.maximized != Some(true) && viewport.fullscreen != Some(true) {
-                if let Some(previous) = self.last_studio_size {
-                    let delta = size - previous;
-                    if delta.length_sq() > 2.0 {
-                        let chrome = size.y - area.height() + height + 90.0;
-                        let width = if delta.x.abs() >= delta.y.abs() { size.x } else { (size.y - chrome) * 16.0 / 9.0 + 28.0 };
-                        let width = width.max(480.0).max((380.0 - chrome) * 16.0 / 9.0 + 28.0);
-                        let fitted = vec2(width.round(), ((width - 28.0) * 9.0 / 16.0 + chrome).round());
-                        if (size - fitted).length_sq() > 3.0 {
-                            ui.ctx().send_viewport_cmd(egui::ViewportCommand::InnerSize(fitted));
-                        }
-                    }
-                }
-            }
-            self.last_studio_size = Some(size);
-        }
+        let height = docked_controls_height(area.width());
+        self.last_studio_size = ui.input(|i| i.viewport().outer_rect.map(|r| r.size())).or(self.last_studio_size);
         let preview = studio_preview_rect(area, height + 64.0);
         let reveal = ui.ctx().animate_bool(egui::Id::unique("scene-controls-reveal"), self.scene_controls_open);
         let dock = egui::Panel::bottom("transport")
@@ -1554,16 +1536,7 @@ impl StudioApp {
             .frame(egui::Frame::new().fill(Color32::from_rgb(245, 245, 247))
                 .inner_margin(egui::Margin::symmetric(10, 8)))
             .show_separator_line(true)
-            .show(ui, |ui| {
-                if ui.available_width() < 870.0 {
-                    egui::ScrollArea::horizontal().auto_shrink([false, false]).show(ui, |ui| {
-                        ui.set_min_width(870.0);
-                        self.panel_contents(ui, t, false, reveal > 0.0);
-                    });
-                } else {
-                    self.panel_contents(ui, t, false, reveal > 0.0);
-                }
-            });
+            .show(ui, |ui| self.panel_contents(ui, t, false, reveal > 0.0));
         if !self.floated_from_minimize {
             if let Some(window) = ui.input(|i| i.viewport().inner_rect) {
                 self.dock_origin = Some(window.min + dock.response.rect.min.to_vec2());
@@ -1876,12 +1849,13 @@ impl StudioApp {
                             }
                         });
                         ui.add_space(16.0);
+                        #[cfg(target_os = "macos")]
+                        self.system_window_picker_button(ui, t);
                         widgets::caption(ui, t, "Open windows");
                         if !can_capture {
                             widgets::label(ui, widgets::Txt::new("Allow Screen & System Audio Recording to list open windows here.")
                                 .font(font(12.0)).color(t.text_secondary));
-                            #[cfg(target_os = "macos")]
-                            self.system_window_picker_button(ui, t);
+
                             widgets::row(ui, |ui| {
                                 if widgets::button(ui, t, Variant::Primary, None, "Allow screen sharing", None, None, 30.0).clicked() {
                                     permissions::request(PermKind::Screen, |_| {});
@@ -1900,10 +1874,7 @@ impl StudioApp {
                         if windows.peek().is_none() {
                             let message = if search.is_empty() { "No shareable windows found. Open a window to share." } else { "No windows match your search." };
                             widgets::label(ui, widgets::Txt::new(message).font(font(12.0)).color(t.text_secondary));
-                            #[cfg(target_os = "macos")]
-                            if search.is_empty() {
-                                self.system_window_picker_button(ui, t);
-                            }
+
                             return;
                         }
                         let width = (ui.available_width() - 26.0) / 4.0;
@@ -2445,9 +2416,10 @@ impl StudioApp {
                 });
             });
         });
+        ui.add_space(S8);
         self.look_card(ui, t);
         ui.add_space(6.0);
-        egui::CollapsingHeader::new(widgets::Txt::new("Additional controls")).show(ui, |ui| {
+        ui.scope(|ui| {
             egui::CollapsingHeader::new(widgets::Txt::new("Output and audio")).show(ui, |ui| {
                 self.output_card(ui, t);
                 ui.checkbox(&mut self.s.high_quality, widgets::Txt::new("High-quality recording"));
@@ -3672,7 +3644,10 @@ impl StudioApp {
             preference_divider(ui);
             widgets::caption(ui, t, "Panel buttons");
             for (visible, label) in self.s.panel_buttons.iter_mut().zip(PANEL_BUTTONS) {
-                ui.checkbox(visible, widgets::Txt::new(label));
+                preference_row(ui, 32.0, |ui| {
+                    widgets::label(ui, widgets::Txt::new(label));
+                    ui.with_layout(widgets::end(Align::Center), |ui| widgets::switch(ui, t, visible).accessible_name(tr(label)));
+                });
             }
         });
     }
@@ -3720,7 +3695,7 @@ impl StudioApp {
                             editor = SceneEditor::Edit { index: Some(index), draft: scene.clone() };
                         }
                         let rename = ui.add(egui::TextEdit::singleline(&mut scene.name)
-                            .desired_width((ui.available_width() - 255.0).clamp(75.0, 240.0))
+                            .desired_width((ui.available_width() - 320.0).clamp(75.0, 215.0))
                             .align(if i18n::rtl() { Align2::RIGHT_CENTER } else { Align2::LEFT_CENTER }));
                         if rename.changed() {
                             changed = true;
@@ -3737,7 +3712,7 @@ impl StudioApp {
                                 SceneKind::Link => 2,
                             };
                             if let Some(mode) = widgets::preference_segments(ui, t, &format!("scene-mode-{index}"),
-                                &["Camera", "Window sharing", "Link"], selection, 165.0).filter(|mode| *mode != selection)
+                                &["Camera", "Window sharing", "Link"], selection, 204.0).filter(|mode| *mode != selection)
                             {
                                 SceneKind::ALL[mode].apply_to(scene);
                                 self.selected_scene_row = index;
@@ -3793,11 +3768,15 @@ impl StudioApp {
         preference_group(ui, |ui| {
             let mut separate = self.s.mix.shared_overlay.is_none();
             let changed = preference_row(ui, 48.0, |ui| {
-                widgets::col(ui, |ui| {
-                    widgets::label(ui, widgets::Txt::new("Separate camera settings for each scene"));
-                    widgets::label(ui, widgets::Txt::new("Position, size, mirroring and shape are saved for each scene.")
-                        .font(font(11.5)).color(t.text_secondary));
-                });
+                let width = (ui.available_width() - 58.0).max(1.0);
+                let (bounds, _) = ui.allocate_exact_size(vec2(width, 44.0), Sense::hover());
+                let rtl = i18n::rtl();
+                let x = if rtl { bounds.right() } else { bounds.left() };
+                let align = if rtl { Align2::RIGHT_CENTER } else { Align2::LEFT_CENTER };
+                widgets::paint_text(ui.painter(), pos2(x, bounds.center().y - 8.0), align,
+                    &tr("Separate camera settings for each scene"), font_medium(13.0), t.text_primary);
+                widgets::paint_text(ui.painter(), pos2(x, bounds.center().y + 9.0), align,
+                    &tr("Position, size, mirroring and shape are saved for each scene."), font(11.5), t.text_secondary);
                 ui.with_layout(widgets::end(Align::Center), |ui| widgets::switch(ui, t, &mut separate)
                     .accessible_name(tr("Separate camera settings for each scene"))).inner.changed()
             });
@@ -3840,7 +3819,7 @@ impl StudioApp {
     fn scene_form(&mut self, ui: &mut Ui, t: &Tokens, index: Option<usize>, draft: &mut Scene) -> bool {
         let (label, _) = scene_label(draft);
         widgets::card(ui, t, |ui| {
-            widgets::caption(ui, t, label);
+            ui.vertical_centered(|ui| widgets::caption(ui, t, label));
             widgets::label(ui, widgets::Txt::new("Scene name").font(font_medium(13.0)).color(t.text_secondary));
             ui.add(egui::TextEdit::singleline(&mut draft.name).desired_width(ui.available_width())
                 .align(if i18n::rtl() { Align2::RIGHT_CENTER } else { Align2::LEFT_CENTER }))
@@ -4212,6 +4191,12 @@ impl StudioApp {
     }
 
     fn restore_studio(&mut self, ctx: &egui::Context) {
+        if ctx.viewport_id() != egui::ViewportId::ROOT {
+            if let (Some(panel), Some(studio)) = (ctx.input(|i| i.viewport().outer_rect), self.last_studio_size) {
+                let position = pos2(panel.left(), (panel.bottom() - studio.y).max(0.0));
+                ctx.send_viewport_cmd_to(egui::ViewportId::ROOT, egui::ViewportCommand::OuterPosition(position));
+            }
+        }
         self.mini = false;
         self.floated_from_minimize = false;
         ctx.send_viewport_cmd_to(egui::ViewportId::ROOT, egui::ViewportCommand::Minimized(false));
@@ -4223,7 +4208,7 @@ impl StudioApp {
         ui.spacing_mut().item_spacing.y = 0.0;
         let locked = self.panel_locked;
         let root = ui.ctx().clone();
-        let height = if floating { self.s.panel_height.clamp(32.0, 56.0) } else { 56.0 };
+        let height = if floating { self.s.panel_height.clamp(32.0, 56.0) } else { docked_controls_height(ui.available_width() + 20.0) };
         let fixed = self.s.panel_buttons.iter().enumerate().filter(|(_, on)| **on)
             .map(|(index, _)| transport_width(index, height, self.recording.is_some()) + 5.0).sum::<f32>();
         let width = ui.available_width();
@@ -4843,6 +4828,10 @@ fn preference_permission(
             }
         });
     });
+}
+
+fn docked_controls_height(width: f32) -> f32 {
+    if width < 875.0 { 32.0 } else { 56.0 }
 }
 
 fn studio_preview_rect(mut stage: Rect, panel_height: f32) -> Rect {

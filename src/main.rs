@@ -53,6 +53,16 @@ fn main() -> eframe::Result<()> {
     // (see macapp.rs for why a bare program gets refused silently).
     #[cfg(target_os = "macos")]
     if !checking {
+        if let Some(id) = permissions::bundle_id() {
+            let instances = objc2_app_kit::NSRunningApplication::runningApplicationsWithBundleIdentifier(
+                &objc2_foundation::NSString::from_str(&id));
+            if let Some(other) = instances.iter().find(|app| {
+                app.processIdentifier() < std::process::id() as i32 && !app.isTerminated()
+            }) {
+                other.activateWithOptions(objc2_app_kit::NSApplicationActivationOptions::empty());
+                return Ok(());
+            }
+        }
         let passthrough: Vec<String> = std::env::args().skip(1).collect();
         if macapp::relaunch_as_app_if_needed(&passthrough) {
             return Ok(());
@@ -63,7 +73,7 @@ fn main() -> eframe::Result<()> {
         .with_title("Studio Record")
         .with_app_id("studio-record")
         .with_inner_size([940.0, 692.0])
-        .with_min_inner_size([480.0, 380.0]);
+        .with_min_inner_size([620.0, 440.0]);
     #[cfg(target_os = "macos")]
     {
         // Child viewports share the root GL configuration, including its alpha channel.

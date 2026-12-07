@@ -151,7 +151,7 @@ mod mac {
                 window.setContentAspectRatio(NSSize::new(PAGE_W, PAGE_H));
                 // Parked off-screen until "Show page" — it keeps rendering.
                 window.setFrameOrigin(NSPoint::new(-30000.0, -30000.0));
-                window.orderBack(None);
+                window.orderOut(None);
                 let error = Arc::new(Mutex::new(None));
                 let observer = PageObserver::alloc(mtm).set_ivars(NavigationState {
                     ready: AtomicBool::new(false), error: error.clone(),
@@ -281,7 +281,7 @@ mod mac {
                     app.activateIgnoringOtherApps(true);
                 } else {
                     self.window.setFrameOrigin(NSPoint::new(-30000.0, -30000.0));
-                    self.window.orderBack(None);
+                    self.window.orderOut(None);
                 }
             }
         }
