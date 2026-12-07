@@ -4158,7 +4158,7 @@ impl StudioApp {
                 let move_id = ui.scope_id().with("floating-move");
                 let drag = ui.interact(grip.expand2(vec2(5.0, 4.0)), move_id, Sense::drag())
                     .on_hover_cursor(egui::CursorIcon::Grab).on_hover_tr("Move the control panel");
-                if drag.dragged() {
+                if drag.dragged() && !(cfg!(target_os = "macos") && self.live) {
                     if let Some((origin, pointer, press)) = ui.input(|i| Some((
                         i.viewport().outer_rect?.min, i.pointer.interact_pos()?, i.pointer.press_origin()?,
                     ))) {
@@ -4181,11 +4181,15 @@ impl StudioApp {
                     ui.add_enabled_ui(!self.panel_locked, |ui| self.scene_controls(ui, t));
                 }
                 let center = panel.center_bottom() + vec2(0.0, 3.0);
-                let handle = Rect::from_center_size(center, vec2(90.0, 14.0));
+                let handle = Rect::from_center_size(center, vec2((panel.width() * 0.45).min(250.0), 14.0));
                 let id = ui.scope_id().with("floating-height");
                 let resize = ui.interact(handle, id, Sense::click_and_drag())
                     .on_hover_cursor(egui::CursorIcon::ResizeVertical).on_hover_tr("Change panel height");
                 ui.painter().rect_filled(Rect::from_center_size(center, vec2(34.0, 4.0)), 2, Color32::from_rgb(209, 209, 212));
+                #[cfg(target_os = "macos")]
+                if self.live && native_panel_handles(ui, grip.expand2(vec2(5.0, 4.0)), handle, &mut self.s.panel_height) {
+                    return;
+                }
                 if resize.clicked() {
                     self.s.panel_height = if controls_height < 46.0 { 56.0 } else { 32.0 };
                 }
@@ -4872,7 +4876,7 @@ fn link_paste_menu(field: &egui::Response) {
 fn floating_panel_width(height: f32, scenes: usize, buttons: &[bool; 9], available: f32) -> f32 {
     let compact = height < 46.0;
     let tab = if compact { height - 6.0 } else { 62.0 };
-    let width = if compact { 594.0 + (height - 32.0) * 11.0 } else { 882.0 };
+    let width = 594.0 + (height - 32.0).clamp(0.0, 14.0) * (288.0 / 14.0);
     let defaults = [true, true, true, true, true, true, true, true, false];
     let difference = buttons.iter().zip(defaults).enumerate().map(|(i, (&on, default))| {
         let count = (i32::from(on) - i32::from(default)) as f32;
@@ -4973,6 +4977,101 @@ fn studio_title_bar(ui: &mut Ui, t: &Tokens, title: &str) -> bool {
         });
     minimize
 }
+
+#[cfg(target_os = "macos")]
+mod panel_mouse {
+    use objc2::{define_class, msg_send, DefinedClass, MainThreadOnly};
+    use objc2_app_kit::{NSEvent, NSView};
+    use std::cell::Cell;
+
+    pub(super) struct Gesture {
+        resize: bool,
+        height: Cell<f32>,
+        press: Cell<(f64, f32)>,
+        dragged: Cell<bool>,
+        pending: Cell<Option<f32>>,
+        ctx: egui::Context,
+    }
+
+    define_class!(
+        #[unsafe(super(NSView))]
+        #[thread_kind = MainThreadOnly]
+        #[name = "StudioRecordPanelHandle"]
+        #[ivars = Gesture]
+        pub(super) struct Handle;
+
+        impl Handle {
+            #[unsafe(method(acceptsFirstMouse:))]
+            fn first_mouse(&self, _event: Option<&NSEvent>) -> bool { true }
+
+            #[unsafe(method(mouseDown:))]
+            fn down(&self, event: &NSEvent) {
+                let state = self.ivars();
+                if state.resize {
+                    state.press.set((NSEvent::mouseLocation().y, state.height.get()));
+                    state.dragged.set(false);
+                } else if let Some(window) = self.window() {
+                    window.performWindowDragWithEvent(event);
+                }
+            }
+
+            #[unsafe(method(mouseDragged:))]
+            fn moved(&self, _event: &NSEvent) {
+                let state = self.ivars();
+                if !state.resize { return; }
+                let (y, initial) = state.press.get();
+                let delta = (y - NSEvent::mouseLocation().y) as f32;
+                if delta.abs() >= 2.0 || state.dragged.get() {
+                    state.dragged.set(true);
+                    state.pending.set(Some((initial + delta).round().clamp(32.0, 56.0)));
+                    state.ctx.request_repaint();
+                }
+            }
+
+            #[unsafe(method(mouseUp:))]
+            fn up(&self, _event: &NSEvent) {
+                let state = self.ivars();
+                if state.resize && !state.dragged.get() {
+                    state.pending.set(Some(if state.press.get().1 < 46.0 { 56.0 } else { 32.0 }));
+                    state.ctx.request_repaint();
+                }
+            }
+        }
+    );
+
+    pub(super) fn install(ui: &egui::Ui, grip: egui::Rect, bottom: egui::Rect, height: &mut f32) -> bool {
+        use objc2_app_kit::NSApplication;
+        use objc2_foundation::{MainThreadMarker, NSPoint, NSRect, NSSize};
+        let Some(marker) = MainThreadMarker::new() else { return false };
+        let title = super::tr("Studio Record — Control panel");
+        let Some(window) = NSApplication::sharedApplication(marker).windows().iter()
+            .find(|w| w.title().to_string() == title.as_ref()) else { return false };
+        let Some(view) = window.contentView() else { return false };
+        let scale = f64::from(ui.ctx().pixels_per_point()) / window.backingScaleFactor();
+        for (resize, area) in [(false, grip), (true, bottom)] {
+            let y = if view.isFlipped() { f64::from(area.top()) * scale }
+                else { view.bounds().size.height - f64::from(area.bottom()) * scale };
+            let frame = NSRect::new(NSPoint::new(f64::from(area.left()) * scale, y),
+                NSSize::new(f64::from(area.width()) * scale, f64::from(area.height()) * scale));
+            let handle = view.subviews().iter().filter_map(|v| v.downcast::<Handle>().ok())
+                .find(|h| h.ivars().resize == resize).unwrap_or_else(|| {
+                    let obj = Handle::alloc(marker).set_ivars(Gesture { resize, height: Cell::new(*height),
+                        press: Cell::new((0.0, *height)), dragged: Cell::new(false), pending: Cell::new(None),
+                        ctx: ui.ctx().clone() });
+                    let handle: objc2::rc::Retained<Handle> = unsafe { msg_send![super(obj), initWithFrame: frame] };
+                    view.addSubview(&handle);
+                    handle
+                });
+            if let Some(next) = handle.ivars().pending.take() { *height = next; ui.ctx().request_repaint(); }
+            handle.ivars().height.set(*height);
+            if handle.frame() != frame { handle.setFrame(frame); }
+        }
+        true
+    }
+}
+
+#[cfg(target_os = "macos")]
+use panel_mouse::install as native_panel_handles;
 
 /// Put the native material behind the GL view so it never intercepts panel input.
 #[cfg(target_os = "macos")]
