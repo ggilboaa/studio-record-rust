@@ -3809,9 +3809,9 @@ impl StudioApp {
         }
         widgets::caption(ui, t, "Camera");
         preference_group(ui, |ui| {
-            let mut separate = self.s.mix.shared_overlay.is_none();
-            let changed = preference_row(ui, 48.0, |ui| {
-                let width = (ui.available_width() - 58.0).max(1.0);
+            let separate = self.s.mix.shared_overlay.is_none();
+            let choice = preference_row(ui, 48.0, |ui| {
+                let width = (ui.available_width() - 92.0 - ui.spacing().item_spacing.x).max(1.0);
                 let (bounds, _) = ui.allocate_exact_size(vec2(width, 44.0), Sense::hover());
                 let rtl = i18n::rtl();
                 let x = if rtl { bounds.right() } else { bounds.left() };
@@ -3820,11 +3820,13 @@ impl StudioApp {
                     &tr("Separate camera settings for each scene"), font_medium(13.0), t.text_primary);
                 widgets::paint_text(ui.painter(), pos2(x, bounds.center().y + 9.0), align,
                     &tr("Position, size, mirroring and shape are saved for each scene."), font(11.5), t.text_secondary);
-                ui.with_layout(widgets::end(Align::Center), |ui| widgets::switch(ui, t, &mut separate)
-                    .accessible_name(tr("Separate camera settings for each scene"))).inner.changed()
+                ui.with_layout(widgets::end(Align::Center), |ui| {
+                    widgets::preference_segments(ui, t, "separate-scene-camera",
+                        &["Yes", "No"], usize::from(!separate), 92.0)
+                }).inner
             });
-            if changed {
-                if separate {
+            if let Some(next) = choice.map(|index| index == 0).filter(|next| *next != separate) {
+                if next {
                     let shared = self.s.mix.shared_overlay.take();
                     for scene in &mut self.s.scenes {
                         if scene.overlay.is_none() {
