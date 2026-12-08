@@ -427,7 +427,7 @@ impl SystemWindowSelection {
     pub fn open(&self, options: CaptureOptions) -> CaptureHandle {
         let source = self.source.clone();
         super::open_with(&self.device, options, move |ctx| {
-            if let Err(error) = run_sck_stream(&ctx, source) {
+            if let Err(error) = run_sck_stream(&ctx, source, false) {
                 ctx.set(SourceState::Error(error));
             }
         })
@@ -663,7 +663,20 @@ struct SckSource {
 // capture worker that owns and operates the SCStream.
 unsafe impl Send for SckSource {}
 
+pub fn open_system_audio(display: &DeviceInfo, feed: ScreenAudioFeed) -> CaptureHandle {
+    let options = CaptureOptions { max_width: 2, max_height: 2, fps: 1, screen_audio: Some(feed) };
+    super::open_with(display, options, |ctx| {
+        if let Err(error) = run_sck_mode(&ctx, Target::Display(unsafe { CGMainDisplayID() }), true) {
+            ctx.set(SourceState::Error(error));
+        }
+    })
+}
+
 fn run_sck(ctx: &CaptureCtx, target: Target) -> Result<(), String> {
+    run_sck_mode(ctx, target, false)
+}
+
+fn run_sck_mode(ctx: &CaptureCtx, target: Target, audio_only: bool) -> Result<(), String> {
     let content = shareable_content()?;
     let me = std::process::id() as i32;
     let source = autoreleasepool(|_| unsafe {
@@ -698,10 +711,10 @@ fn run_sck(ctx: &CaptureCtx, target: Target) -> Result<(), String> {
         };
         Ok::<_, String>(SckSource { filter, width, height, scale, allow_audio })
     })?;
-    run_sck_stream(ctx, source)
+    run_sck_stream(ctx, source, audio_only)
 }
 
-fn run_sck_stream(ctx: &CaptureCtx, source: SckSource) -> Result<(), String> {
+fn run_sck_stream(ctx: &CaptureCtx, source: SckSource, audio_only: bool) -> Result<(), String> {
     let last_frame_ms = Arc::new(AtomicU64::new(0));
     let epoch = Instant::now();
     let (stream, _delegate, _queue) = autoreleasepool(|_| unsafe {
@@ -732,9 +745,10 @@ fn run_sck_stream(ctx: &CaptureCtx, source: SckSource) -> Result<(), String> {
         });
         let queue = dispatch2::DispatchQueue::new("studio-record.sck", dispatch2::DispatchQueueAttr::SERIAL);
         let proto = ProtocolObject::<dyn SCStreamOutput>::from_ref(&*delegate);
-        stream
-            .addStreamOutput_type_sampleHandlerQueue_error(proto, SCStreamOutputType::Screen, Some(&queue))
-            .map_err(|e| e.localizedDescription().to_string())?;
+        if !audio_only {
+            stream.addStreamOutput_type_sampleHandlerQueue_error(proto, SCStreamOutputType::Screen, Some(&queue))
+                .map_err(|e| e.localizedDescription().to_string())?;
+        }
         if audio.is_some() {
             stream
                 .addStreamOutput_type_sampleHandlerQueue_error(proto, SCStreamOutputType::Audio, Some(&queue))
@@ -758,7 +772,7 @@ fn run_sck_stream(ctx: &CaptureCtx, source: SckSource) -> Result<(), String> {
         std::thread::sleep(Duration::from_millis(200));
         let last = last_frame_ms.load(Ordering::Relaxed);
         let now = epoch.elapsed().as_millis() as u64;
-        let st = if last == 0 && now > 3000 {
+        let st = if audio_only { SourceState::Live } else if last == 0 && now > 3000 {
             SourceState::Waiting("Waiting for the first picture — is the window minimised?".into())
         } else if last == 0 {
             SourceState::Starting

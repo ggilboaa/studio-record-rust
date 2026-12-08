@@ -108,7 +108,7 @@ impl Default for Settings {
             mic_volume: 100,
             record_screen_audio: cfg!(target_os = "macos"),
             screen_audio_volume: 100,
-            screen_audio_muted: true,
+            screen_audio_muted: false,
             bridge_output: None,
             bridge_on: false,
             lang: None,
@@ -332,6 +332,10 @@ pub struct StudioApp {
     link: Option<LinkPage>,
     link_input: String,
     mic_muted: Arc<AtomicBool>,
+    #[cfg(target_os = "macos")]
+    system_audio: Option<CaptureHandle>,
+    #[cfg(target_os = "macos")]
+    system_audio_retry: Instant,
     screen_audio_feed: ScreenAudioFeed,
     call_screen_audible: Arc<AtomicBool>,
     call_screen_volume: Arc<AtomicU8>,
@@ -489,6 +493,10 @@ impl StudioApp {
             link: None,
             link_input,
             mic_muted,
+            #[cfg(target_os = "macos")]
+            system_audio: None,
+            #[cfg(target_os = "macos")]
+            system_audio_retry: Instant::now(),
             screen_audio_feed: ScreenAudioFeed::default(),
             call_screen_audible: Arc::new(AtomicBool::new(false)),
             call_screen_volume: Arc::new(AtomicU8::new(100)),
@@ -637,6 +645,24 @@ impl StudioApp {
         if !self.live {
             return;
         }
+        #[cfg(target_os = "macos")]
+        {
+            let enabled = self.s.record_screen_audio && !self.s.screen_audio_muted
+                && self.perm(PermKind::Screen) == PermStatus::Granted && capture::screen_audio_supported();
+            if !enabled {
+                self.system_audio = None;
+            } else {
+                if self.system_audio.as_ref().is_some_and(|h| matches!(h.state(), SourceState::Error(_))) {
+                    self.system_audio = None;
+                    self.system_audio_retry = Instant::now() + Duration::from_secs(4);
+                }
+                if self.system_audio.is_none() && Instant::now() >= self.system_audio_retry {
+                    if let Some(display) = self.devices.iter().find(|d| d.kind == DeviceKind::Display) {
+                        self.system_audio = Some(capture::mac::open_system_audio(display, self.screen_audio_feed.clone()));
+                    }
+                }
+            }
+        }
         let opts = self.capture_opts();
         let roles: &[Role] = if cfg!(target_os = "macos") { &Role::DEVICES } else { &[Role::Camera, Role::Screen, Role::Tablet, Role::Link] };
         for &role in roles {
@@ -667,10 +693,7 @@ impl StudioApp {
                 }
             }
             if !self.sources.contains_key(&role) {
-                let mut source_opts = opts.clone();
-                if role == Role::Screen && self.s.record_screen_audio && capture::screen_audio_supported() {
-                    source_opts.screen_audio = Some(self.screen_audio_feed.clone());
-                }
+                let source_opts = opts.clone();
                 #[cfg(target_os = "macos")]
                 let h = if let Some(selection) = self.system_windows.get(&id) {
                     selection.open(source_opts)
@@ -1004,10 +1027,10 @@ impl StudioApp {
             mic: self.s.mic.clone(),
             record_audio: self.s.record_audio,
             mic_volume: self.s.mic_volume,
-            screen_audio: (self.s.record_screen_audio && capture::screen_audio_supported()).then(|| ScreenAudioRequest {
+            screen_audio: capture::screen_audio_supported().then(|| ScreenAudioRequest {
                 feed: self.screen_audio_feed.clone(),
                 volume: self.s.screen_audio_volume,
-                muted: self.s.screen_audio_muted,
+                muted: !self.s.record_screen_audio || self.s.screen_audio_muted,
             }),
             width: w,
             height: h,
@@ -1148,8 +1171,7 @@ impl StudioApp {
                 processes.sort_unstable();
                 if processes != self.zoom_processes {
                     self.zoom_processes = processes;
-                    self.sources.remove(&Role::Screen);
-                    self.mixer.set_source(Role::Screen, None);
+                    self.system_audio = None;
                 }
             }
             if previous.get(&PermKind::Microphone) != self.perms.get(&PermKind::Microphone) {
@@ -3317,14 +3339,9 @@ impl StudioApp {
             widgets::label(ui, widgets::Txt::new("Screen audio").font(font_medium(13.0)).color(t.text_primary));
             ui.with_layout(widgets::end(Align::Center), |ui| {
                 ui.add_enabled_ui(supported && !active, |ui| {
-                    if widgets::switch(ui, t, &mut self.s.record_screen_audio)
+                    widgets::switch(ui, t, &mut self.s.record_screen_audio)
                         .accessible_name(tr("Record screen audio"))
-                        .on_hover_tr("Record screen audio")
-                        .changed()
-                    {
-                        self.sources.remove(&Role::Screen);
-                        self.mixer.set_source(Role::Screen, None);
-                    }
+                        .on_hover_tr("Record screen audio");
                 });
             });
         });
@@ -3333,9 +3350,7 @@ impl StudioApp {
             return;
         }
         if self.s.record_screen_audio {
-            if self.s.screen.as_deref().and_then(|id| self.device(id)).is_none() {
-                widgets::label(ui, widgets::Txt::new("Choose a screen or window in Sources.").font(font(12.0)).color(t.text_tertiary));
-            } else if self.live && self.perm(PermKind::Screen) != PermStatus::Granted
+            if self.live && self.perm(PermKind::Screen) != PermStatus::Granted
                 && widgets::button(ui, t, Variant::Outline, None, "Allow screen recording in Setup check", None, Some(full), 32.0).clicked()
             {
                 self.setup_open = true;
@@ -4449,8 +4464,6 @@ impl StudioApp {
         if !self.s.record_screen_audio && capture::screen_audio_supported() {
             self.s.record_screen_audio = true;
             self.s.screen_audio_muted = false;
-            self.sources.remove(&Role::Screen);
-            self.mixer.set_source(Role::Screen, None);
         } else {
             self.s.screen_audio_muted = !self.s.screen_audio_muted;
         }

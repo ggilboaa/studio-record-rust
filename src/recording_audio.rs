@@ -403,7 +403,7 @@ mod tests {
     #[cfg(target_os = "macos")]
     #[ignore = "requires Screen Recording permission and plays a quiet test tone"]
     fn native_screen_audio_captures_a_test_tone() {
-        use crate::capture::{self, CaptureOptions, SourceState};
+        use crate::capture::{self, SourceState};
         use std::process::{Command, Stdio};
 
         assert!(
@@ -417,15 +417,7 @@ mod tests {
         let feed = ScreenAudioFeed::default();
         let (sender, receiver) = bounded(32);
         *feed.sender.lock() = Some(sender);
-        let handle = capture::open(
-            &display,
-            CaptureOptions {
-                max_width: 320,
-                max_height: 180,
-                fps: 10,
-                screen_audio: Some(feed),
-            },
-        );
+        let handle = capture::mac::open_system_audio(&display, feed);
         let start = Instant::now();
         while start.elapsed() < Duration::from_secs(5)
             && !matches!(handle.state(), SourceState::Live)
