@@ -63,6 +63,7 @@ pub struct Settings {
     pub mic_muted: bool,
     pub mic_volume: u8,
     pub record_screen_audio: bool,
+    pub independent_screen_audio: bool,
     pub screen_audio_volume: u8,
     pub screen_audio_muted: bool,
     pub bridge_output: Option<String>,
@@ -107,6 +108,7 @@ impl Default for Settings {
             mic_muted: false,
             mic_volume: 100,
             record_screen_audio: cfg!(target_os = "macos"),
+            independent_screen_audio: true,
             screen_audio_volume: 100,
             screen_audio_muted: false,
             bridge_output: None,
@@ -647,7 +649,12 @@ impl StudioApp {
         }
         #[cfg(target_os = "macos")]
         {
-            let enabled = self.s.record_screen_audio && !self.s.screen_audio_muted
+            let sharing_picture = self.preview_layout().roles().contains(&Role::Screen)
+                && self.sources.get(&Role::Screen).is_some_and(|source|
+                    self.active_device(Role::Screen).as_ref() == Some(&source.device.id)
+                        && matches!(source.state(), SourceState::Live));
+            let enabled = (self.s.independent_screen_audio || sharing_picture)
+                && self.s.record_screen_audio && !self.s.screen_audio_muted
                 && self.perm(PermKind::Screen) == PermStatus::Granted && capture::screen_audio_supported();
             if !enabled {
                 self.system_audio = None;
@@ -3834,6 +3841,20 @@ impl StudioApp {
                 self.mixer.state.lock().scenes.clone_from(&self.s.scenes);
             }
         });
+        if capture::screen_audio_supported() {
+            ui.add_space(S8);
+            widgets::caption(ui, t, "Screen audio");
+            preference_group(ui, |ui| preference_row(ui, 42.0, |ui| {
+                widgets::label(ui, widgets::Txt::new("Share system audio independently of window sharing"));
+                ui.with_layout(widgets::end(Align::Center), |ui| {
+                    let selected = usize::from(!self.s.independent_screen_audio);
+                    if let Some(choice) = widgets::preference_segments(ui, t, "independent-screen-audio",
+                        &["Yes", "No"], selected, 92.0) {
+                        self.s.independent_screen_audio = choice == 0;
+                    }
+                });
+            }));
+        }
         editor
     }
 
