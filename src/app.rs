@@ -2432,6 +2432,7 @@ impl StudioApp {
     }
 
     fn general_settings(&mut self, ui: &mut Ui, t: &Tokens) {
+        widgets::caption(ui, t, "Language");
         preference_group(ui, |ui| {
             preference_row(ui, 40.0, |ui| {
                 widgets::label(ui, widgets::Txt::new("Interface language"));
@@ -2448,24 +2449,25 @@ impl StudioApp {
         ui.add_space(S8);
         self.look_card(ui, t);
         ui.add_space(6.0);
-        ui.scope(|ui| {
-            egui::CollapsingHeader::new(widgets::Txt::new("Output and audio")).show(ui, |ui| {
-                self.output_card(ui, t);
-                ui.checkbox(&mut self.s.high_quality, widgets::Txt::new("High-quality recording"));
-                if self.s.folder.is_some() && ui.button(widgets::Txt::new("Use default folder")).clicked() {
-                    self.s.folder = None;
-                }
-            });
-            egui::CollapsingHeader::new(widgets::Txt::new("Sources")).show(ui, |ui| {
-                for role in Role::DEVICES {
-                    self.source_card(ui, t, role);
-                }
-                if cfg!(target_os = "macos") {
-                    self.link_card(ui, t);
-                } else {
-                    self.source_card(ui, t, Role::Link);
-                }
-            });
+        widgets::caption(ui, t, "Output and audio");
+        preference_group(ui, |ui| {
+            self.output_card(ui, t);
+            ui.checkbox(&mut self.s.high_quality, widgets::Txt::new("High-quality recording"));
+            if self.s.folder.is_some() && ui.button(widgets::Txt::new("Use default folder")).clicked() {
+                self.s.folder = None;
+            }
+        });
+        ui.add_space(S8);
+        widgets::caption(ui, t, "Sources");
+        preference_group(ui, |ui| {
+            for role in Role::DEVICES {
+                self.source_card(ui, t, role);
+            }
+            if cfg!(target_os = "macos") {
+                self.link_card(ui, t);
+            } else {
+                self.source_card(ui, t, Role::Link);
+            }
         });
     }
 
@@ -2612,7 +2614,7 @@ impl StudioApp {
         }));
         preference_row(ui, 32.0, |ui| {
             widgets::label(ui, widgets::Txt::new("Click a shortcut and enter a new combination.")
-                .font(font(11.5)).color(t.text_secondary));
+                .font(font_semibold(11.5)).color(t.text_secondary));
             ui.with_layout(widgets::end(Align::Center), |ui| {
                 if widgets::button(ui, t, Variant::Outline, None, "Restore shortcut defaults", None, None, 22.0).clicked() {
                     self.s.shortcut_overrides.clear();
@@ -3638,9 +3640,13 @@ impl StudioApp {
                 });
             });
         });
-        let example = recorder::recording_stem(&self.s.recording_prefix, self.s.recording_timestamp, chrono::Local::now());
+        let sample_time = ui.data_mut(|data| *data.get_temp_mut_or_insert_with(egui::Id::new("filename-example-time"), chrono::Local::now));
+        let mut example = recorder::recording_stem(&self.s.recording_prefix, false, sample_time);
+        if self.s.recording_timestamp {
+            example.push_str(&sample_time.format(" %Y-%m-%d %H.%M").to_string());
+        }
         preference_row(ui, 40.0, |ui| {
-            widgets::label(ui, widgets::Txt::new(trf("Example: {}", &[&format!("{example}.mp4")]))
+            widgets::label(ui, widgets::Txt::new(trf("Example file name: {}", &[&format!("{example}.mp4")]))
                 .font(mono(11.0)).color(t.text_secondary));
             if (self.s.recording_prefix != "StudioRecord" || !self.s.recording_timestamp)
                 && ui.link(widgets::Txt::new("Restore file naming defaults")).clicked()
@@ -3652,8 +3658,8 @@ impl StudioApp {
     }
 
     fn look_card(&mut self, ui: &mut Ui, t: &Tokens) {
+        widgets::caption(ui, t, "Panel display");
         preference_group(ui, |ui| {
-            widgets::caption(ui, t, "Appearance");
             preference_row(ui, 42.0, |ui| {
                 widgets::label(ui, widgets::Txt::new("Panel height"));
                 ui.with_layout(widgets::end(Align::Center), |ui| {
@@ -3684,8 +3690,10 @@ impl StudioApp {
                 self.s.mix.transition = if transition == 0 { Transition::Cut } else { Transition::Fade };
                 self.push_mix_settings();
             }
-            preference_divider(ui);
-            widgets::caption(ui, t, "Panel buttons");
+        });
+        ui.add_space(S8);
+        widgets::caption(ui, t, "Panel buttons");
+        preference_group(ui, |ui| {
             for (visible, label) in self.s.panel_buttons.iter_mut().zip(PANEL_BUTTONS) {
                 preference_row(ui, 32.0, |ui| {
                     widgets::label(ui, widgets::Txt::new(label));
@@ -3722,10 +3730,6 @@ impl StudioApp {
                 let (label, icon) = scene_label(scene);
                 ui.push_id(index, |ui| {
                     preference_row(ui, 40.0, |ui| {
-                        let current = index == self.selected_scene_row;
-                        if current {
-                            ui.painter().rect_filled(ui.max_rect(), 0, Color32::from_rgba_unmultiplied(10, 132, 255, 20));
-                        }
                         let (badge, number) = ui.allocate_exact_size(vec2(20.0, 20.0), Sense::click());
                         let number = number.on_hover_tr("Scene settings");
                         ui.painter().rect_filled(badge, 5, Color32::from_rgb(10, 132, 255));
@@ -3765,7 +3769,7 @@ impl StudioApp {
                             self.selected_scene_row = index;
                             editor = SceneEditor::Edit { index: Some(index), draft: scene.clone() };
                         }
-                        widgets::label(ui, widgets::Txt::new(format!("⌃⌥{}", index + 1)).font(mono(11.0)).color(t.text_secondary));
+                        ui.add_space(6.0);
                         if ui.add_enabled_ui(can_remove, |ui| {
                             widgets::button(ui, t, Variant::Ghost, None, "×", None, Some(22.0), 22.0)
                                 .on_hover_tr("Remove scene").accessible_name(tr("Remove scene"))
@@ -3777,23 +3781,20 @@ impl StudioApp {
                     preference_divider(ui);
                 });
             }
-            preference_row(ui, 26.0, |ui| {
-                ui.painter().rect_filled(ui.max_rect(), 0, Color32::from_rgb(247, 247, 248));
-                if ui.add_enabled_ui(self.s.scenes.len() < 9, |ui| {
-                    widgets::button(ui, t, Variant::Ghost, None, "+", None, Some(27.0), 24.0).on_hover_tr("Add scene").accessible_name(tr("Add scene"))
-                }).inner.clicked() {
-                    editor = SceneEditor::ChooseType;
-                }
-                remove |= ui.add_enabled_ui(self.s.scenes.len() > 1, |ui| {
-                    widgets::button(ui, t, Variant::Ghost, None, "−", None, Some(27.0), 24.0).on_hover_tr("Remove selected scene").accessible_name(tr("Remove selected scene"))
-                }).inner.clicked();
-                ui.with_layout(widgets::end(Align::Center), |ui| {
-                    widgets::label(ui, widgets::Txt::new(trf("{} of 9", &[&self.s.scenes.len()])).font(font(11.5)).color(t.text_secondary));
-                });
-            });
         });
-        widgets::label(ui, widgets::Txt::new("New scenes appear immediately in the control panel.")
-            .font(font(11.5)).color(t.text_secondary));
+        preference_row(ui, 38.0, |ui| {
+            if ui.add_enabled_ui(self.s.scenes.len() < 9, |ui| {
+                widgets::button(ui, t, Variant::Outline, None, "Add scene", None, None, 26.0)
+            }).inner.clicked() {
+                editor = SceneEditor::ChooseType;
+            }
+            let selected = self.selected_scene_row;
+            let target = format!("{} · {}", tr("Remove scene"), self.s.scenes.get(selected).map_or("", |scene| scene.name.as_str()));
+            remove |= ui.add_enabled_ui(can_remove, |ui| {
+                widgets::button(ui, t, Variant::Outline, None, "Remove scene", None, None, 26.0)
+                    .on_hover_text(target)
+            }).inner.clicked();
+        });
         if remove {
             let index = self.selected_scene_row;
             self.s.scenes.remove(index);
@@ -3810,16 +3811,8 @@ impl StudioApp {
         widgets::caption(ui, t, "Camera");
         preference_group(ui, |ui| {
             let separate = self.s.mix.shared_overlay.is_none();
-            let choice = preference_row(ui, 48.0, |ui| {
-                let width = (ui.available_width() - 92.0 - ui.spacing().item_spacing.x).max(1.0);
-                let (bounds, _) = ui.allocate_exact_size(vec2(width, 44.0), Sense::hover());
-                let rtl = i18n::rtl();
-                let x = if rtl { bounds.right() } else { bounds.left() };
-                let align = if rtl { Align2::RIGHT_CENTER } else { Align2::LEFT_CENTER };
-                widgets::paint_text(ui.painter(), pos2(x, bounds.center().y - 8.0), align,
-                    &tr("Separate camera settings for each scene"), font_medium(13.0), t.text_primary);
-                widgets::paint_text(ui.painter(), pos2(x, bounds.center().y + 9.0), align,
-                    &tr("Position, size, mirroring and shape are saved for each scene."), font(11.5), t.text_secondary);
+            let choice = preference_row(ui, 42.0, |ui| {
+                widgets::label(ui, widgets::Txt::new("Separate camera settings for each scene"));
                 ui.with_layout(widgets::end(Align::Center), |ui| {
                     widgets::preference_segments(ui, t, "separate-scene-camera",
                         &["Yes", "No"], usize::from(!separate), 92.0)
