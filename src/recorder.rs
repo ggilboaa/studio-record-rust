@@ -506,7 +506,7 @@ fn finalize(ffmpeg: &Path, video: &Path, audio: &[TrackFile], out: &Path) -> Res
     if !audio.is_empty() {
         cmd.args(["-c:v", "copy", "-c:a", "aac", "-b:a", "160k", "-shortest"]);
     }
-    cmd.args(["-movflags", "+faststart"]).arg(&partial);
+    cmd.arg(&partial);
     let o = hidden(&mut cmd).output().map_err(|e| e.to_string())?;
     if o.status.success() {
         std::fs::rename(&partial, out).map_err(|e| e.to_string())
